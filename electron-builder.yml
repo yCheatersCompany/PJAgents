@@ -1,0 +1,40 @@
+appId: com.ycheaterscompany.pjagents
+productName: PJ AGENTS
+copyright: Copyright © 2026 yCheatersCompany
+directories:
+  output: release
+  buildResources: resources
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - resources/**/*
+  - package.json
+asar: true
+asarUnpack:
+  - node_modules/sql.js/dist/sql-wasm.wasm
+extraResources:
+  - from: resources
+    to: resources
+    filter:
+      - "**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: resources/icon.ico
+  artifactName: PJ-AGENTS-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: PJ AGENTS
+  uninstallDisplayName: PJ AGENTS
+  deleteAppDataOnUninstall: false
+publish:
+  provider: github
+  owner: yCheatersCompany
+  repo: PJAgents
+  releaseType: release
