@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 import type {
   AgentDefinition,
+  AutonomyConfig,
   TaskRun,
   TaskStepResult,
   TeamDefinition,
   TeamStrategy,
+  ToolActionLog,
 } from '../../shared/types';
 import {
   getSettings,
@@ -18,6 +20,12 @@ import {
   saveTaskRun,
 } from '../database/db';
 import { executeProviderCompletion } from '../providers/adapter';
+import {
+  DEFAULT_AUTONOMY,
+  executePcTool,
+  extractToolCalls,
+  PC_TOOLS_PROMPT,
+} from '../autonomy/toolExecutor';
 
 const activeControllers = new Map<string, AbortController>();
 
@@ -53,11 +61,15 @@ async function runAgentStep(
   extraSystem: string,
   signal: AbortSignal,
   projectId?: string,
-  reason?: string
+  reason?: string,
+  autonomy?: AutonomyConfig,
+  allowTools = true
 ): Promise<TaskStepResult> {
   const startedAt = Date.now();
   const accounts = listProviderAccounts();
   const account = accounts.find((a) => a.id === agent.accountId);
+  const autoCfg = autonomy || DEFAULT_AUTONOMY;
+  const useTools = Boolean(allowTools && autoCfg.enabled);
 
   if (!account) {
     return {
@@ -79,32 +91,71 @@ async function runAgentStep(
   }
 
   try {
-    const res = await executeProviderCompletion({
-      account,
-      model: agent.model || account.model,
-      systemPrompt: `${agent.systemPrompt}${extraSystem}`.trim(),
-      userPrompt: input,
-      agentId: agent.id,
-      projectId,
-      temperature: agent.temperature,
-      maxTokens: agent.maxTokens,
-      signal,
-    });
+    const toolLogs: ToolActionLog[] = [];
+    let currentPrompt = input;
+    let finalContent = '';
+    let finalModel = agent.model || account.model;
+    let totalPromptTokens = 0;
+    let totalCompletionTokens = 0;
+    const maxSteps = useTools ? Math.max(1, Math.min(20, autoCfg.maxToolSteps || 12)) : 1;
+    const fullSystem = `${agent.systemPrompt}${extraSystem}${useTools ? `\n\n${PC_TOOLS_PROMPT}` : ''}`.trim();
+
+    for (let iter = 0; iter < maxSteps; iter++) {
+      if (signal.aborted) break;
+      const res = await executeProviderCompletion({
+        account,
+        model: agent.model || account.model,
+        systemPrompt: fullSystem,
+        userPrompt: currentPrompt,
+        agentId: agent.id,
+        projectId,
+        temperature: agent.temperature,
+        maxTokens: agent.maxTokens,
+        signal,
+      });
+      finalModel = res.model;
+      totalPromptTokens += res.promptTokens;
+      totalCompletionTokens += res.completionTokens;
+
+      const calls = useTools ? extractToolCalls(res.content) : [];
+      if (calls.length === 0) {
+        finalContent = res.content.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').trim();
+        break;
+      }
+
+      const resultsText: string[] = [];
+      for (const call of calls) {
+        if (signal.aborted) break;
+        const log = await executePcTool(call.tool, call.args, autoCfg);
+        toolLogs.push(log);
+        resultsText.push(
+          `[RESULTADO ${call.tool} | ok=${log.ok}]:\n${log.output}`
+        );
+      }
+
+      finalContent = res.content.replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '').trim();
+      currentPrompt =
+        `Tarefa original:\n${input}\n\n` +
+        `Resultados das ferramentas executadas no PC:\n${resultsText.join('\n\n')}\n\n` +
+        `Se ainda precisar executar mais ações no PC, emita novos blocos <tool_call>. Caso contrário, responda de forma final e clara SEM blocos <tool_call>.`;
+    }
+
     const finishedAt = Date.now();
     return {
       id: crypto.randomUUID(),
       agentId: agent.id,
       agentName: agent.name,
       providerId: agent.providerId,
-      model: res.model,
+      model: finalModel,
       role,
-      status: 'completed',
+      status: signal.aborted ? 'cancelled' : 'completed',
       input,
-      output: res.content,
+      output: finalContent || (toolLogs.length > 0 ? 'Ações no PC concluídas com sucesso.' : ''),
       reason,
-      promptTokens: res.promptTokens,
-      completionTokens: res.completionTokens,
-      totalTokens: res.totalTokens,
+      toolLogs: toolLogs.length > 0 ? toolLogs : undefined,
+      promptTokens: totalPromptTokens,
+      completionTokens: totalCompletionTokens,
+      totalTokens: totalPromptTokens + totalCompletionTokens,
       startedAt,
       finishedAt,
       durationMs: finishedAt - startedAt,
@@ -311,7 +362,9 @@ export async function executeTaskRun(
         extraSystem,
         controller.signal,
         params.projectId,
-        'Planejamento inteligente e distribuição por especialidade + disponibilidade de tokens'
+        'Planejamento inteligente e distribuição por especialidade + disponibilidade de tokens',
+        settings.autonomy,
+        false
       );
       run.steps.push(planStep);
       emit();
@@ -331,7 +384,9 @@ export async function executeTaskRun(
               extraSystem,
               controller.signal,
               params.projectId,
-              asgn.reason
+              asgn.reason,
+              settings.autonomy,
+              true
             );
           })
         );
@@ -357,7 +412,9 @@ export async function executeTaskRun(
             extraSystem,
             controller.signal,
             params.projectId,
-            'Síntese final executiva da IA Chefe'
+            'Síntese final executiva da IA Chefe',
+            settings.autonomy,
+            true
           );
           run.steps.push(synthStep);
           run.finalOutput = synthStep.output || synthStep.error || '';

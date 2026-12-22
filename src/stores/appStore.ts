@@ -138,6 +138,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
     fishAudioModel: 's2.1-pro-free',
     projectionBaselineDays: 7,
     monthlyBudgetUsd: 50,
+    autonomy: {
+      enabled: true,
+      allowShell: true,
+      allowFileRead: true,
+      allowFileWrite: true,
+      allowAppLaunch: true,
+      maxToolSteps: 12,
+      workspaceDir: '',
+    },
   },
 
   tabs: [],

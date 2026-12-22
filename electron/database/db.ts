@@ -56,6 +56,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   fishAudioModel: 's2.1-pro-free',
   projectionBaselineDays: 7,
   monthlyBudgetUsd: 50,
+  autonomy: {
+    enabled: true,
+    allowShell: true,
+    allowFileRead: true,
+    allowFileWrite: true,
+    allowAppLaunch: true,
+    maxToolSteps: 12,
+    workspaceDir: '',
+  },
 };
 
 function resolveWasmPath(): string {
@@ -343,27 +352,19 @@ function seedDefaultVoices(database: Database): void {
   const now = Date.now();
   const defaults = [
     {
-      id: 'voice-fish-default',
-      name: 'Padrão Fish Audio (S1)',
-      referenceId: '',
-      description: 'Voz neural padrão de baixa latência da plataforma Fish Audio.',
+      id: 'voice-petter-default',
+      name: 'Voz Principal (Petter AI / Fish)',
+      referenceId: 'a5b93aeddcc948c19ea04f0afe9d178c',
+      description: 'Voz principal verificada em WAV com s2.1-pro-free (gratuita).',
       language: 'pt-BR',
       isDefault: 1,
     },
     {
-      id: 'voice-exec-pt',
-      name: 'Executiva PT-BR (ID Configurável)',
-      referenceId: '7f92f8afb8ec43bf81429cc1c9199cb1',
-      description: 'Tom firme e direto para relatórios da IA Chefe. Substitua pelo ID desejado.',
+      id: 'voice-fish-default',
+      name: 'Padrão Fish Audio (S2.1 Free)',
+      referenceId: '',
+      description: 'Voz neural padrão gratuita da plataforma Fish Audio.',
       language: 'pt-BR',
-      isDefault: 0,
-    },
-    {
-      id: 'voice-neutral-en',
-      name: 'Assistant Clear (EN)',
-      referenceId: 'bf322df2096a46f18c579d0baa36f41d',
-      description: 'Voz clara em inglês para síntese rápida.',
-      language: 'en-US',
       isDefault: 0,
     },
   ];

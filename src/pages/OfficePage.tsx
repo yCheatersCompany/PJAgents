@@ -518,6 +518,32 @@ export const OfficePage: React.FC = () => {
                             {step.output}
                           </pre>
                         )}
+
+                        {step.toolLogs && step.toolLogs.length > 0 && (
+                          <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
+                            <div className="text-[11px] uppercase tracking-wider text-[#7F8899]">
+                              Ações no PC ({step.toolLogs.length})
+                            </div>
+                            {step.toolLogs.map((tl) => (
+                              <div
+                                key={tl.id}
+                                className="p-2 rounded-lg bg-[#0B0C10] border border-white/[0.05] text-[11.5px]"
+                              >
+                                <div className="flex items-center justify-between text-[#C8CFDC] mb-0.5">
+                                  <span className="font-mono font-medium">
+                                    {tl.ok ? '✓' : '✕'} {tl.tool}
+                                  </span>
+                                  <span className="text-[10.5px] text-[#6D7688]">
+                                    {tl.durationMs}ms
+                                  </span>
+                                </div>
+                                <pre className="text-[11px] text-[#8A93A4] whitespace-pre-wrap font-mono max-h-24 overflow-y-auto">
+                                  {tl.output}
+                                </pre>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

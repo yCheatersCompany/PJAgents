@@ -7,21 +7,23 @@ import type { FishVoiceSearchResult } from '../../shared/types';
 const FISH_VAULT_KEY = 'fish_audio_api_key_v1';
 const FISH_API_BASE = 'https://api.fish.audio';
 
-function readEnvFishKey(): string | null {
-  if (process.env.FISH_API_KEY && process.env.FISH_API_KEY.trim()) {
-    return process.env.FISH_API_KEY.trim();
+function readEnvValue(varName: string): string | null {
+  if (process.env[varName] && process.env[varName]!.trim()) {
+    return process.env[varName]!.trim();
   }
   const candidates = [
     path.join(process.cwd(), '.env'),
     path.join(app.getAppPath(), '.env'),
     path.join(path.dirname(app.getPath('exe')), '.env'),
+    path.join(app.getPath('userData'), '.env'),
   ];
   for (const file of candidates) {
     try {
       if (!fs.existsSync(file)) continue;
       const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+      const re = new RegExp(`^${varName}=(.+)$`);
       for (const line of lines) {
-        const m = line.match(/^FISH_API_KEY=(.+)$/);
+        const m = line.match(re);
         if (m && m[1].trim()) return m[1].trim().replace(/^["']|["']$/g, '');
       }
     } catch {
@@ -31,12 +33,17 @@ function readEnvFishKey(): string | null {
   return null;
 }
 
+export function getDefaultEnvVoiceId(): string {
+  return readEnvValue('FISH_AUDIO_VOICE_ID') || 'a5b93aeddcc948c19ea04f0afe9d178c';
+}
+
 export function getFishApiKey(): string | null {
   const fromVault = unsealSecret(FISH_VAULT_KEY);
-  if (fromVault) return fromVault;
-  const fromEnv = readEnvFishKey();
+  // Voice Agents tokens starting with "sk-fish-" return 401 on /v1/tts; prefer valid .env TTS key if present
+  if (fromVault && !fromVault.startsWith('sk-fish-')) return fromVault;
+
+  const fromEnv = readEnvValue('FISH_API_KEY');
   if (fromEnv) {
-    // Seal immediately into AES-256-GCM + DPAPI vault on first detection
     try {
       sealSecret(FISH_VAULT_KEY, fromEnv);
     } catch {
@@ -44,7 +51,7 @@ export function getFishApiKey(): string | null {
     }
     return fromEnv;
   }
-  return null;
+  return fromVault || null;
 }
 
 export function setFishApiKey(key: string): void {
@@ -73,6 +80,7 @@ export async function synthesizeFishSpeech(params: {
 
   const cleanText = params.text
     .replace(/```[\s\S]*?```/g, ' [bloco de código omitido] ')
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
     .replace(/[#*_`>]/g, '')
     .trim()
     .slice(0, 1200);
@@ -82,14 +90,14 @@ export async function synthesizeFishSpeech(params: {
   }
 
   try {
+    // Match exact working payload verified against api.fish.audio/v1/tts (WAV + s2.1-pro-free)
     const body: Record<string, unknown> = {
       text: cleanText,
-      format: 'mp3',
-      latency: 'balanced',
-      chunk_length: 120,
+      format: 'wav',
     };
-    if (params.referenceId && params.referenceId.trim()) {
-      body.reference_id = params.referenceId.trim();
+    const refId = (params.referenceId || '').trim();
+    if (refId) {
+      body.reference_id = refId;
     }
 
     const selectedModel = params.model || 's2.1-pro-free';
@@ -124,9 +132,10 @@ export async function synthesizeFishSpeech(params: {
       };
     }
 
+    const contentType = res.headers.get('content-type') || 'audio/wav';
     const arrBuf = await res.arrayBuffer();
     const base64 = Buffer.from(arrBuf).toString('base64');
-    return { ok: true, audioBase64: base64, mimeType: 'audio/mpeg' };
+    return { ok: true, audioBase64: base64, mimeType: contentType.split(';')[0] || 'audio/wav' };
   } catch (err) {
     return {
       ok: false,
@@ -170,7 +179,10 @@ export async function searchFishVoices(query = ''): Promise<{
       title: String(m.title || 'Voz sem nome'),
       description: String(m.description || '').slice(0, 140),
       languages: Array.isArray(m.languages) ? m.languages.map(String) : [],
-      author: m.author && typeof m.author === 'object' ? String((m.author as any).nickname || '') : undefined,
+      author:
+        m.author && typeof m.author === 'object'
+          ? String((m.author as Record<string, unknown>).nickname || '')
+          : undefined,
     }));
     return { ok: true, items };
   } catch (err) {

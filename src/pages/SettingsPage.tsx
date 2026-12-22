@@ -21,6 +21,7 @@ type SettingsTab =
   | 'geral'
   | 'aparencia'
   | 'voz'
+  | 'autonomia'
   | 'contas'
   | 'agentes'
   | 'privacidade'
@@ -130,6 +131,7 @@ export const SettingsPage: React.FC = () => {
     ['geral', 'Geral'],
     ['aparencia', 'Aparência'],
     ['voz', 'Voz (Fish Audio)'],
+    ['autonomia', 'Autonomia PC'],
     ['contas', 'Contas'],
     ['agentes', 'Agentes & Chefe'],
     ['privacidade', 'Privacidade'],
@@ -541,6 +543,85 @@ export const SettingsPage: React.FC = () => {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'autonomia' && (
+          <div className="space-y-4">
+            <div className="pb-3 border-b border-white/[0.06]">
+              <div className="text-[14px] font-semibold text-white">
+                Autonomia Total do PC (Estilo Antigravity)
+              </div>
+              <p className="text-[12px] text-[#7F8899]">
+                Todas as permissões vêm liberadas por padrão. Desative qualquer item abaixo para
+                restringir o que a IA Chefe e os agentes podem executar no Windows.
+              </p>
+            </div>
+
+            {(
+              [
+                ['enabled', 'Autonomia ativa', 'Permite que os agentes executem ferramentas reais no computador'],
+                ['allowShell', 'PowerShell / Terminal', 'Executar comandos, scripts, git, npm e automações'],
+                ['allowFileRead', 'Leitura de arquivos e pastas', 'Ler código, logs e listar diretórios do PC'],
+                ['allowFileWrite', 'Criação e edição de arquivos', 'Criar, sobrescrever e editar arquivos automaticamente'],
+                ['allowAppLaunch', 'Abrir aplicativos e URLs', 'Iniciar programas do Windows e links no navegador padrão'],
+              ] as Array<[keyof typeof settings.autonomy, string, string]>
+            ).map(([key, title, desc]) => (
+              <div key={key} className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13.5px] font-medium text-white">{title}</div>
+                  <div className="text-[12px] text-[#7F8899]">{desc}</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.autonomy?.[key])}
+                  onChange={(e) =>
+                    updateSetting({
+                      autonomy: { ...settings.autonomy, [key]: e.target.checked },
+                    })
+                  }
+                  className="w-4 h-4 accent-white cursor-pointer"
+                />
+              </div>
+            ))}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-white/[0.06]">
+              <div>
+                <label className="block text-[12px] text-[#8A93A4] mb-1">
+                  Máximo de passos autônomos ({settings.autonomy?.maxToolSteps ?? 12})
+                </label>
+                <input
+                  type="range"
+                  min={1}
+                  max={20}
+                  value={settings.autonomy?.maxToolSteps ?? 12}
+                  onChange={(e) =>
+                    updateSetting({
+                      autonomy: {
+                        ...settings.autonomy,
+                        maxToolSteps: Number(e.target.value),
+                      },
+                    })
+                  }
+                  className="w-full accent-white cursor-pointer"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] text-[#8A93A4] mb-1">
+                  Pasta de trabalho padrão (Workspace)
+                </label>
+                <input
+                  value={settings.autonomy?.workspaceDir || ''}
+                  onChange={(e) =>
+                    updateSetting({
+                      autonomy: { ...settings.autonomy, workspaceDir: e.target.value },
+                    })
+                  }
+                  placeholder="Ex: C:\Users\Aryella\Desktop\Scripts"
+                  className="w-full h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[12.5px] text-white outline-none"
+                />
+              </div>
             </div>
           </div>
         )}

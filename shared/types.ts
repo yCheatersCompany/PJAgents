@@ -146,6 +146,26 @@ export type StepStatus =
   | 'cancelled'
   | 'manual_required';
 
+export interface AutonomyConfig {
+  enabled: boolean;
+  allowShell: boolean;
+  allowFileRead: boolean;
+  allowFileWrite: boolean;
+  allowAppLaunch: boolean;
+  maxToolSteps: number;
+  workspaceDir: string;
+}
+
+export interface ToolActionLog {
+  id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  output: string;
+  durationMs: number;
+  timestamp: number;
+}
+
 export interface TaskStepResult {
   id: string;
   agentId: string;
@@ -157,6 +177,7 @@ export interface TaskStepResult {
   input: string;
   output: string;
   reason?: string;
+  toolLogs?: ToolActionLog[];
   promptTokens?: number;
   completionTokens?: number;
   totalTokens?: number;
@@ -325,6 +346,7 @@ export interface AppSettings {
   fishAudioModel: string;
   projectionBaselineDays: number;
   monthlyBudgetUsd: number;
+  autonomy: AutonomyConfig;
 }
 
 export type UpdateStatus =
