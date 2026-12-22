@@ -11,9 +11,13 @@ import type {
   NavPage,
   ProjectDefinition,
   ProviderAccount,
+  ProviderTokenLimit,
+  SavedVoice,
+  SecurityStatus,
   SkillDefinition,
   TaskRun,
   TeamDefinition,
+  TokenTelemetrySummary,
   UpdateState,
 } from '../../shared/types';
 import { BUILTIN_PROVIDERS } from '../../shared/providers';
@@ -49,6 +53,13 @@ interface AppStore {
   browserProfiles: BrowserProfile[];
   settings: AppSettings;
 
+  // PJ System telemetry, limits, voices, security
+  telemetry: TokenTelemetrySummary | null;
+  limits: ProviderTokenLimit[];
+  voices: SavedVoice[];
+  voiceStatus: { configured: boolean; maskedKey?: string };
+  securityStatus: SecurityStatus | null;
+
   // Browser tabs state
   tabs: BrowserTab[];
   activeTabId: string | null;
@@ -72,8 +83,8 @@ interface AppStore {
   pushToast: (message: string, type?: ToastItem['type']) => void;
   removeToast: (id: string) => void;
 
-  // Hydrate all user data after auth
   hydrateAll: () => Promise<void>;
+  refreshSystem: (baselineDays?: number) => Promise<void>;
   upsertTaskRun: (run: TaskRun) => void;
 }
 
@@ -100,6 +111,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   bookmarks: [],
   browserHistory: [],
   browserProfiles: [],
+  telemetry: null,
+  limits: [],
+  voices: [],
+  voiceStatus: { configured: false },
+  securityStatus: null,
   settings: {
     language: 'pt-BR',
     launchOnStartup: false,
@@ -108,9 +124,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
     density: 'comfortable',
     scale: 1,
     animations: true,
+    animationSpeed: 'smooth',
+    accentColor: '#FFFFFF',
+    surfaceColor: '#090A0D',
+    fontFamily: 'Inter',
+    borderRadius: 'default',
     defaultModel: 'gpt-4o',
     maxExecutionSeconds: 120,
     updateChannel: 'stable',
+    chiefAgentId: '',
+    voiceEnabled: false,
+    selectedVoiceId: '',
+    fishAudioModel: 's1',
+    projectionBaselineDays: 7,
+    monthlyBudgetUsd: 50,
   },
 
   tabs: [],
@@ -176,6 +203,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       browserHistory,
       browserProfiles,
       settings,
+      telemetry,
+      limits,
+      voices,
+      voiceStatus,
+      securityStatus,
     ] = await Promise.all([
       api.accounts.list(),
       api.agents.list(),
@@ -187,6 +219,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       api.browser.history(),
       api.browser.profiles(),
       api.settings.get(),
+      api.system.telemetry(),
+      api.system.limits(),
+      api.voice.listSaved(),
+      api.voice.status(),
+      api.security.status(),
     ]);
     set({
       accounts,
@@ -199,7 +236,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
       browserHistory,
       browserProfiles,
       settings,
+      telemetry,
+      limits,
+      voices,
+      voiceStatus,
+      securityStatus,
     });
+  },
+
+  refreshSystem: async (baselineDays?: number) => {
+    const api = window.pjAgents;
+    const [telemetry, limits, voices, voiceStatus, securityStatus] = await Promise.all([
+      api.system.telemetry(baselineDays),
+      api.system.limits(),
+      api.voice.listSaved(),
+      api.voice.status(),
+      api.security.status(),
+    ]);
+    set({ telemetry, limits, voices, voiceStatus, securityStatus });
   },
 
   upsertTaskRun: (run) =>

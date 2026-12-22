@@ -14,6 +14,7 @@ import { BrowserPage } from './pages/BrowserPage';
 import { TeamsPage } from './pages/TeamsPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { SkillsPage } from './pages/SkillsPage';
+import { SystemPanelPage } from './pages/SystemPanelPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -22,6 +23,7 @@ export const App: React.FC = () => {
   const {
     bootDone,
     auth,
+    settings,
     setAuth,
     setUpdater,
     page,
@@ -29,6 +31,25 @@ export const App: React.FC = () => {
     upsertTaskRun,
     openBrowserTab,
   } = useAppStore();
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--pj-accent', settings.accentColor || '#FFFFFF');
+    root.style.setProperty('--pj-bg', settings.surfaceColor || '#090A0D');
+    const fontMap: Record<string, string> = {
+      Inter: "'Inter', -apple-system, sans-serif",
+      'Segoe UI': "'Segoe UI', sans-serif",
+      'JetBrains Mono': "'JetBrains Mono', Consolas, monospace",
+      'Space Grotesk': "'Space Grotesk', 'Segoe UI', sans-serif",
+      System: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+    };
+    root.style.setProperty('--pj-font', fontMap[settings.fontFamily] || fontMap.Inter);
+    root.style.setProperty(
+      '--pj-anim-ms',
+      settings.animationSpeed === 'off' ? '0ms' : settings.animationSpeed === 'fast' ? '90ms' : '180ms'
+    );
+    root.style.fontSize = `${Math.round((settings.scale || 1) * 16)}px`;
+  }, [settings.accentColor, settings.surfaceColor, settings.fontFamily, settings.animationSpeed, settings.scale]);
 
   useEffect(() => {
     window.pjAgents.auth.getState().then(setAuth);
@@ -82,6 +103,7 @@ export const App: React.FC = () => {
             {page === 'teams' && <TeamsPage />}
             {page === 'projects' && <ProjectsPage />}
             {page === 'skills' && <SkillsPage />}
+            {page === 'system' && <SystemPanelPage />}
             {page === 'history' && <HistoryPage />}
             {page === 'integrations' && <IntegrationsPage />}
             {page === 'settings' && <SettingsPage />}

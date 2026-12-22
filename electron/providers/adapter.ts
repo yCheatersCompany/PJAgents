@@ -1,12 +1,18 @@
 import { BUILTIN_PROVIDERS } from '../../shared/providers';
 import type { AIProviderDefinition, ProviderAccount } from '../../shared/types';
-import { getProviderApiKey, updateProviderAccountStatus } from '../database/db';
+import {
+  getProviderApiKey,
+  recordTokenUsage,
+  updateProviderAccountStatus,
+} from '../database/db';
 
 export interface CompletionRequest {
   account: ProviderAccount;
   model: string;
   systemPrompt: string;
   userPrompt: string;
+  agentId?: string;
+  projectId?: string;
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -15,15 +21,23 @@ export interface CompletionRequest {
 export interface CompletionResponse {
   content: string;
   model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
 }
 
 export function getProviderDefinition(providerId: string): AIProviderDefinition | undefined {
   return BUILTIN_PROVIDERS.find((p) => p.id === providerId);
 }
 
+function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil((text || '').length / 4));
+}
+
 export async function executeProviderCompletion(
   req: CompletionRequest
 ): Promise<CompletionResponse> {
+  const startedAt = Date.now();
   const provider = getProviderDefinition(req.account.providerId);
   if (!provider) {
     throw new Error(`Provedor desconhecido: ${req.account.providerId}`);
@@ -50,6 +64,10 @@ export async function executeProviderCompletion(
   const format = provider.apiFormat || 'openai';
 
   try {
+    let content = '';
+    let promptTokens = 0;
+    let completionTokens = 0;
+
     if (format === 'anthropic') {
       const res = await fetch(`${baseUrl}/messages`, {
         method: 'POST',
@@ -73,15 +91,14 @@ export async function executeProviderCompletion(
         throw new Error(errObj?.message || `HTTP ${res.status} na API Anthropic`);
       }
       const blocks = Array.isArray(data.content) ? data.content : [];
-      const text = blocks
+      content = blocks
         .map((b: Record<string, unknown>) => (b.type === 'text' ? String(b.text || '') : ''))
         .join('\n')
         .trim();
-      updateProviderAccountStatus(req.account.id, 'connected');
-      return { content: text, model };
-    }
-
-    if (format === 'gemini') {
+      const usage = data.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+      promptTokens = usage?.input_tokens ?? estimateTokens(`${req.systemPrompt}\n${req.userPrompt}`);
+      completionTokens = usage?.output_tokens ?? estimateTokens(content);
+    } else if (format === 'gemini') {
       const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const res = await fetch(url, {
         method: 'POST',
@@ -105,53 +122,81 @@ export async function executeProviderCompletion(
       }
       const candidates = Array.isArray(data.candidates) ? data.candidates : [];
       const parts = candidates[0]?.content?.parts;
-      const text = Array.isArray(parts)
+      content = Array.isArray(parts)
         ? parts.map((p: Record<string, unknown>) => String(p.text || '')).join('\n').trim()
         : '';
-      updateProviderAccountStatus(req.account.id, 'connected');
-      return { content: text, model };
+      const meta = data.usageMetadata as
+        | { promptTokenCount?: number; candidatesTokenCount?: number }
+        | undefined;
+      promptTokens =
+        meta?.promptTokenCount ?? estimateTokens(`${req.systemPrompt}\n${req.userPrompt}`);
+      completionTokens = meta?.candidatesTokenCount ?? estimateTokens(content);
+    } else {
+      // OpenAI-compatible format
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      };
+      if (provider.id === 'openrouter') {
+        headers['HTTP-Referer'] = 'https://github.com/yCheatersCompany/PJAgents';
+        headers['X-Title'] = 'PJ AGENTS';
+      }
+
+      const messages: Array<{ role: string; content: string }> = [];
+      if (req.systemPrompt) messages.push({ role: 'system', content: req.systemPrompt });
+      messages.push({ role: 'user', content: req.userPrompt });
+
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        signal: req.signal,
+        headers,
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: req.temperature ?? 0.4,
+          max_tokens: req.maxTokens ?? 2048,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        const errObj = data.error as { message?: string } | undefined;
+        throw new Error(errObj?.message || `HTTP ${res.status} em ${provider.name}`);
+      }
+      const choices = Array.isArray(data.choices) ? data.choices : [];
+      content = String(choices[0]?.message?.content || '').trim();
+      const usage = data.usage as
+        | { prompt_tokens?: number; completion_tokens?: number }
+        | undefined;
+      promptTokens =
+        usage?.prompt_tokens ?? estimateTokens(`${req.systemPrompt}\n${req.userPrompt}`);
+      completionTokens = usage?.completion_tokens ?? estimateTokens(content);
     }
 
-    // OpenAI-compatible format (OpenAI, DeepSeek, Grok, Perplexity, Qwen, Mistral, Kimi, Z.ai, OpenRouter)
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    };
-    if (provider.id === 'openrouter') {
-      headers['HTTP-Referer'] = 'https://github.com/yCheatersCompany/PJAgents';
-      headers['X-Title'] = 'PJ AGENTS';
-    }
+    const totalTokens = promptTokens + completionTokens;
+    const durationMs = Date.now() - startedAt;
 
-    const messages: Array<{ role: string; content: string }> = [];
-    if (req.systemPrompt) messages.push({ role: 'system', content: req.systemPrompt });
-    messages.push({ role: 'user', content: req.userPrompt });
-
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      signal: req.signal,
-      headers,
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: req.temperature ?? 0.4,
-        max_tokens: req.maxTokens ?? 2048,
-      }),
+    recordTokenUsage({
+      providerId: provider.id,
+      accountId: req.account.id,
+      agentId: req.agentId,
+      projectId: req.projectId,
+      model,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      durationMs,
     });
 
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      const errObj = data.error as { message?: string } | undefined;
-      throw new Error(errObj?.message || `HTTP ${res.status} em ${provider.name}`);
-    }
-    const choices = Array.isArray(data.choices) ? data.choices : [];
-    const text = String(choices[0]?.message?.content || '').trim();
     updateProviderAccountStatus(req.account.id, 'connected');
-    return { content: text, model };
+    return { content, model, promptTokens, completionTokens, totalTokens };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (!message.includes('aborted')) {
       const status =
-        message.includes('401') || message.includes('403') || message.toLowerCase().includes('api key')
+        message.includes('401') ||
+        message.includes('403') ||
+        message.toLowerCase().includes('api key')
           ? 'auth_required'
           : 'error';
       updateProviderAccountStatus(req.account.id, status, message);

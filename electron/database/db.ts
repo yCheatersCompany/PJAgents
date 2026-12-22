@@ -13,11 +13,22 @@ import type {
   ProjectFile,
   ProjectMessage,
   ProviderAccount,
+  ProviderTokenLimit,
+  ProviderTokenStats,
+  SavedVoice,
   SkillDefinition,
   TaskRun,
   TeamDefinition,
+  TokenTelemetrySummary,
+  TokenUsageRecord,
 } from '../../shared/types';
+import { BUILTIN_PROVIDERS } from '../../shared/providers';
 import { deleteSecret, maskSecret, sealSecret, unsealSecret } from '../security/vault';
+import {
+  decryptBufferAes256,
+  encryptBufferAes256,
+  isEncryptedEnvelope,
+} from '../security/aes256Shield';
 
 let SQL: Awaited<ReturnType<typeof initSqlJs>> | null = null;
 let db: Database | null = null;
@@ -31,9 +42,20 @@ const DEFAULT_SETTINGS: AppSettings = {
   density: 'comfortable',
   scale: 1,
   animations: true,
+  animationSpeed: 'smooth',
+  accentColor: '#FFFFFF',
+  surfaceColor: '#090A0D',
+  fontFamily: 'Inter',
+  borderRadius: 'default',
   defaultModel: 'gpt-4o',
   maxExecutionSeconds: 120,
   updateChannel: 'stable',
+  chiefAgentId: '',
+  voiceEnabled: false,
+  selectedVoiceId: '',
+  fishAudioModel: 's1',
+  projectionBaselineDays: 7,
+  monthlyBudgetUsd: 50,
 };
 
 function resolveWasmPath(): string {
@@ -52,9 +74,10 @@ function resolveWasmPath(): string {
 function flushDb(): void {
   if (!db || !activeDbPath) return;
   fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
-  const data = db.export();
+  const rawBytes = Buffer.from(db.export());
+  const encrypted = encryptBufferAes256(rawBytes, 'pjagents-sqlite-v1');
   const tmpPath = `${activeDbPath}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(tmpPath, Buffer.from(data));
+  fs.writeFileSync(tmpPath, encrypted);
   fs.renameSync(tmpPath, activeDbPath);
 }
 
@@ -152,9 +175,43 @@ function runSchema(database: Database): void {
       status TEXT NOT NULL,
       steps_json TEXT NOT NULL,
       final_output TEXT NOT NULL,
+      total_tokens INTEGER DEFAULT 0,
       created_at INTEGER NOT NULL,
       finished_at INTEGER,
       duration_ms INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS token_usage (
+      id TEXT PRIMARY KEY,
+      provider_id TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      agent_id TEXT,
+      project_id TEXT,
+      model TEXT NOT NULL,
+      prompt_tokens INTEGER NOT NULL,
+      completion_tokens INTEGER NOT NULL,
+      total_tokens INTEGER NOT NULL,
+      estimated_cost_usd REAL NOT NULL,
+      duration_ms INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS provider_limits (
+      provider_id TEXT PRIMARY KEY,
+      daily_limit_tokens INTEGER NOT NULL,
+      monthly_limit_tokens INTEGER NOT NULL,
+      cost_per_1m_usd REAL NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS saved_voices (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      reference_id TEXT NOT NULL,
+      description TEXT NOT NULL,
+      language TEXT NOT NULL,
+      is_builtin INTEGER NOT NULL,
+      is_default INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS browser_bookmarks (
@@ -186,6 +243,12 @@ function runSchema(database: Database): void {
       value TEXT NOT NULL
     );
   `);
+  // Migration for existing task_runs without total_tokens column
+  try {
+    database.run('ALTER TABLE task_runs ADD COLUMN total_tokens INTEGER DEFAULT 0');
+  } catch {
+    // column already exists
+  }
 }
 
 function seedBuiltinSkills(database: Database): void {
@@ -272,6 +335,48 @@ function seedBuiltinSkills(database: Database): void {
   stmt.free();
 }
 
+function seedDefaultVoices(database: Database): void {
+  const res = database.exec('SELECT COUNT(*) FROM saved_voices WHERE is_builtin = 1');
+  const count = res.length > 0 ? Number(res[0].values[0][0]) : 0;
+  if (count > 0) return;
+
+  const now = Date.now();
+  const defaults = [
+    {
+      id: 'voice-fish-default',
+      name: 'Padrão Fish Audio (S1)',
+      referenceId: '',
+      description: 'Voz neural padrão de baixa latência da plataforma Fish Audio.',
+      language: 'pt-BR',
+      isDefault: 1,
+    },
+    {
+      id: 'voice-exec-pt',
+      name: 'Executiva PT-BR (ID Configurável)',
+      referenceId: '7f92f8afb8ec43bf81429cc1c9199cb1',
+      description: 'Tom firme e direto para relatórios da IA Chefe. Substitua pelo ID desejado.',
+      language: 'pt-BR',
+      isDefault: 0,
+    },
+    {
+      id: 'voice-neutral-en',
+      name: 'Assistant Clear (EN)',
+      referenceId: 'bf322df2096a46f18c579d0baa36f41d',
+      description: 'Voz clara em inglês para síntese rápida.',
+      language: 'en-US',
+      isDefault: 0,
+    },
+  ];
+  const stmt = database.prepare(
+    `INSERT INTO saved_voices (id, name, reference_id, description, language, is_builtin, is_default, created_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?)`
+  );
+  for (const v of defaults) {
+    stmt.run([v.id, v.name, v.referenceId, v.description, v.language, v.isDefault, now]);
+  }
+  stmt.free();
+}
+
 export async function initUserDatabase(userId: string): Promise<void> {
   if (!SQL) {
     SQL = await initSqlJs({
@@ -281,17 +386,29 @@ export async function initUserDatabase(userId: string): Promise<void> {
   const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const dbDir = path.join(app.getPath('userData'), 'databases');
   fs.mkdirSync(dbDir, { recursive: true });
-  activeDbPath = path.join(dbDir, `pjagents_${safeUid}.sqlite`);
+  activeDbPath = path.join(dbDir, `pjagents_${safeUid}.sqlite.enc`);
+  const legacyPath = path.join(dbDir, `pjagents_${safeUid}.sqlite`);
 
   if (fs.existsSync(activeDbPath)) {
-    const fileBuf = fs.readFileSync(activeDbPath);
-    db = new SQL.Database(fileBuf);
+    const raw = fs.readFileSync(activeDbPath);
+    const plain = isEncryptedEnvelope(raw)
+      ? decryptBufferAes256(raw, 'pjagents-sqlite-v1')
+      : raw;
+    db = new SQL.Database(plain);
+  } else if (fs.existsSync(legacyPath)) {
+    // Migrate unencrypted SQLite file to AES-256-GCM encrypted envelope
+    const raw = fs.readFileSync(legacyPath);
+    db = new SQL.Database(raw);
+    runSchema(db);
+    flushDb();
+    fs.rmSync(legacyPath, { force: true });
   } else {
     db = new SQL.Database();
   }
 
   runSchema(db);
   seedBuiltinSkills(db);
+  seedDefaultVoices(db);
   flushDb();
 }
 
@@ -384,14 +501,11 @@ export function saveProviderAccount(input: {
     ]
   );
   flushDb();
-  const found = listProviderAccounts().find((a) => a.id === id);
-  if (!found) throw new Error('Falha ao salvar conta do provedor.');
-  return found;
+  return listProviderAccounts().find((a) => a.id === id)!;
 }
 
 export function deleteProviderAccount(id: string): void {
-  const database = ensureDb();
-  database.run('DELETE FROM provider_accounts WHERE id = ?', [id]);
+  ensureDb().run('DELETE FROM provider_accounts WHERE id = ?', [id]);
   deleteSecret(`provider_api_${id}`);
   flushDb();
 }
@@ -405,11 +519,282 @@ export function updateProviderAccountStatus(
   status: ProviderAccount['status'],
   lastError?: string
 ): void {
-  const database = ensureDb();
-  database.run(
+  ensureDb().run(
     'UPDATE provider_accounts SET status = ?, last_error = ?, last_used_at = ? WHERE id = ?',
     [status, lastError || null, Date.now(), id]
   );
+  flushDb();
+}
+
+// --- Token Usage & Configurable Limits ---
+const DEFAULT_COST_PER_1M: Record<string, number> = {
+  chatgpt: 2.5,
+  claude: 3.0,
+  gemini: 0.35,
+  deepseek: 0.27,
+  grok: 3.0,
+  perplexity: 1.0,
+  qwen: 0.4,
+  mistral: 2.0,
+  kimi: 0.8,
+  zai: 0.5,
+  openrouter: 1.5,
+};
+
+export function listProviderLimits(): ProviderTokenLimit[] {
+  const rows = queryAll<Record<string, unknown>>('SELECT * FROM provider_limits');
+  const map = new Map<string, ProviderTokenLimit>();
+  for (const r of rows) {
+    map.set(String(r.provider_id), {
+      providerId: String(r.provider_id),
+      dailyLimitTokens: Number(r.daily_limit_tokens),
+      monthlyLimitTokens: Number(r.monthly_limit_tokens),
+      costPer1MTokensUsd: Number(r.cost_per_1m_usd),
+    });
+  }
+  return BUILTIN_PROVIDERS.map(
+    (p) =>
+      map.get(p.id) || {
+        providerId: p.id,
+        dailyLimitTokens: 200_000,
+        monthlyLimitTokens: 5_000_000,
+        costPer1MTokensUsd: DEFAULT_COST_PER_1M[p.id] ?? 1.0,
+      }
+  );
+}
+
+export function saveProviderLimit(limit: ProviderTokenLimit): ProviderTokenLimit {
+  ensureDb().run(
+    `INSERT INTO provider_limits (provider_id, daily_limit_tokens, monthly_limit_tokens, cost_per_1m_usd)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(provider_id) DO UPDATE SET
+       daily_limit_tokens = excluded.daily_limit_tokens,
+       monthly_limit_tokens = excluded.monthly_limit_tokens,
+       cost_per_1m_usd = excluded.cost_per_1m_usd`,
+    [
+      limit.providerId,
+      limit.dailyLimitTokens,
+      limit.monthlyLimitTokens,
+      limit.costPer1MTokensUsd,
+    ]
+  );
+  flushDb();
+  return limit;
+}
+
+export function recordTokenUsage(
+  rec: Omit<TokenUsageRecord, 'id' | 'estimatedCostUsd' | 'createdAt'>
+): TokenUsageRecord {
+  const limits = listProviderLimits();
+  const provLimit = limits.find((l) => l.providerId === rec.providerId);
+  const costRate = provLimit?.costPer1MTokensUsd ?? DEFAULT_COST_PER_1M[rec.providerId] ?? 1.0;
+  const estimatedCostUsd = (rec.totalTokens / 1_000_000) * costRate;
+  const id = crypto.randomUUID();
+  const createdAt = Date.now();
+
+  ensureDb().run(
+    `INSERT INTO token_usage (id, provider_id, account_id, agent_id, project_id, model, prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd, duration_ms, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      rec.providerId,
+      rec.accountId,
+      rec.agentId || null,
+      rec.projectId || null,
+      rec.model,
+      rec.promptTokens,
+      rec.completionTokens,
+      rec.totalTokens,
+      estimatedCostUsd,
+      rec.durationMs,
+      createdAt,
+    ]
+  );
+  flushDb();
+  return { ...rec, id, estimatedCostUsd, createdAt };
+}
+
+export function getTokenTelemetry(baselineDaysOverride?: number): TokenTelemetrySummary {
+  const settings = getSettings();
+  const baselineDays = Math.max(1, baselineDaysOverride || settings.projectionBaselineDays || 7);
+  const now = Date.now();
+  const dayMs = 86_400_000;
+  const startOfToday = new Date().setHours(0, 0, 0, 0);
+
+  const rows = queryAll<Record<string, unknown>>(
+    'SELECT * FROM token_usage WHERE created_at >= ?',
+    [now - 365 * dayMs]
+  );
+  const limits = listProviderLimits();
+  const accounts = listProviderAccounts();
+
+  let totalUsedToday = 0;
+  let totalUsed7d = 0;
+  let totalUsed30d = 0;
+  let totalUsed365d = 0;
+  let baselineTokens = 0;
+  let baselineCost = 0;
+
+  const provMap = new Map<
+    string,
+    { today: number; d7: number; d30: number; d365: number; cost30: number; calls: number }
+  >();
+  for (const p of BUILTIN_PROVIDERS) {
+    provMap.set(p.id, { today: 0, d7: 0, d30: 0, d365: 0, cost30: 0, calls: 0 });
+  }
+
+  // Build 14-day series
+  const dailyMap = new Map<string, { tokens: number; calls: number }>();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(now - i * dayMs);
+    const key = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+    dailyMap.set(key, { tokens: 0, calls: 0 });
+  }
+
+  for (const r of rows) {
+    const ts = Number(r.created_at);
+    const tokens = Number(r.total_tokens);
+    const cost = Number(r.estimated_cost_usd);
+    const pid = String(r.provider_id);
+
+    totalUsed365d += tokens;
+    const pm = provMap.get(pid);
+    if (pm) {
+      pm.d365 += tokens;
+      pm.calls += 1;
+    }
+
+    if (ts >= now - 30 * dayMs) {
+      totalUsed30d += tokens;
+      if (pm) {
+        pm.d30 += tokens;
+        pm.cost30 += cost;
+      }
+    }
+    if (ts >= now - 7 * dayMs) {
+      totalUsed7d += tokens;
+      if (pm) pm.d7 += tokens;
+    }
+    if (ts >= startOfToday) {
+      totalUsedToday += tokens;
+      if (pm) pm.today += tokens;
+    }
+    if (ts >= now - baselineDays * dayMs) {
+      baselineTokens += tokens;
+      baselineCost += cost;
+    }
+
+    const dKey = new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+    const entry = dailyMap.get(dKey);
+    if (entry) {
+      entry.tokens += tokens;
+      entry.calls += 1;
+    }
+  }
+
+  const avgDailyTokens = baselineTokens / baselineDays;
+  const avgDailyCost = baselineCost / baselineDays;
+
+  const byProvider: ProviderTokenStats[] = limits.map((l) => {
+    const pm = provMap.get(l.providerId) || {
+      today: 0,
+      d7: 0,
+      d30: 0,
+      d365: 0,
+      cost30: 0,
+      calls: 0,
+    };
+    const avail = Math.max(0, l.dailyLimitTokens - pm.today);
+    return {
+      providerId: l.providerId,
+      usedToday: pm.today,
+      used7d: pm.d7,
+      used30d: pm.d30,
+      used365d: pm.d365,
+      cost30dUsd: pm.cost30,
+      sessionsCount: accounts.filter((a) => a.providerId === l.providerId).length,
+      dailyLimit: l.dailyLimitTokens,
+      monthlyLimit: l.monthlyLimitTokens,
+      availableToday: avail,
+      utilizationPct: l.dailyLimitTokens > 0 ? Math.min(100, Math.round((pm.today / l.dailyLimitTokens) * 100)) : 0,
+    };
+  });
+
+  return {
+    totalUsedToday,
+    totalUsed7d,
+    totalUsed30d,
+    totalUsed365d,
+    projected7d: Math.round(avgDailyTokens * 7),
+    projected30d: Math.round(avgDailyTokens * 30),
+    projected365d: Math.round(avgDailyTokens * 365),
+    estimatedCost7dUsd: avgDailyCost * 7,
+    estimatedCost30dUsd: avgDailyCost * 30,
+    estimatedCost365dUsd: avgDailyCost * 365,
+    activeSessionsCount: accounts.filter((a) => a.status === 'connected').length,
+    totalCallsCount: rows.length,
+    baselineWindowDays: baselineDays,
+    dailySeries: Array.from(dailyMap.entries()).map(([date, val]) => ({
+      date,
+      tokens: val.tokens,
+      calls: val.calls,
+    })),
+    byProvider,
+  };
+}
+
+// --- Saved Fish Audio Voices ---
+export function listSavedVoices(): SavedVoice[] {
+  const rows = queryAll<Record<string, unknown>>(
+    'SELECT * FROM saved_voices ORDER BY is_default DESC, is_builtin DESC, created_at DESC'
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    referenceId: String(r.reference_id),
+    description: String(r.description),
+    language: String(r.language),
+    isBuiltin: Number(r.is_builtin) === 1,
+    isDefault: Number(r.is_default) === 1,
+    createdAt: Number(r.created_at),
+  }));
+}
+
+export function saveVoice(
+  v: Omit<SavedVoice, 'id' | 'createdAt'> & { id?: string }
+): SavedVoice {
+  const database = ensureDb();
+  const id = v.id || crypto.randomUUID();
+  const now = Date.now();
+  if (v.isDefault) {
+    database.run('UPDATE saved_voices SET is_default = 0');
+  }
+  database.run(
+    `INSERT INTO saved_voices (id, name, reference_id, description, language, is_builtin, is_default, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       name = excluded.name,
+       reference_id = excluded.reference_id,
+       description = excluded.description,
+       language = excluded.language,
+       is_default = excluded.is_default`,
+    [
+      id,
+      v.name,
+      v.referenceId,
+      v.description,
+      v.language,
+      v.isBuiltin ? 1 : 0,
+      v.isDefault ? 1 : 0,
+      now,
+    ]
+  );
+  flushDb();
+  return listSavedVoices().find((x) => x.id === id)!;
+}
+
+export function deleteVoice(id: string): void {
+  ensureDb().run('DELETE FROM saved_voices WHERE id = ?', [id]);
   flushDb();
 }
 
@@ -436,10 +821,9 @@ export function listAgents(): AgentDefinition[] {
 export function saveAgent(
   agent: Omit<AgentDefinition, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
 ): AgentDefinition {
-  const database = ensureDb();
   const id = agent.id || crypto.randomUUID();
   const now = Date.now();
-  database.run(
+  ensureDb().run(
     `INSERT INTO agents (id, name, description, avatar, specialty, provider_id, account_id, model, system_prompt, temperature, max_tokens, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -497,10 +881,9 @@ export function listTeams(): TeamDefinition[] {
 export function saveTeam(
   team: Omit<TeamDefinition, 'id' | 'createdAt'> & { id?: string }
 ): TeamDefinition {
-  const database = ensureDb();
   const id = team.id || crypto.randomUUID();
   const now = Date.now();
-  database.run(
+  ensureDb().run(
     `INSERT INTO teams (id, name, description, strategy, member_agent_ids, lead_agent_id, reviewer_agent_id, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -551,10 +934,9 @@ export function listSkills(): SkillDefinition[] {
 export function saveSkill(
   skill: Omit<SkillDefinition, 'id' | 'createdAt'> & { id?: string }
 ): SkillDefinition {
-  const database = ensureDb();
   const id = skill.id || crypto.randomUUID();
   const now = Date.now();
-  database.run(
+  ensureDb().run(
     `INSERT INTO skills (id, name, description, instructions, category, compatible_providers, enabled, is_builtin, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -602,10 +984,9 @@ export function listProjects(): ProjectDefinition[] {
 export function saveProject(
   proj: Omit<ProjectDefinition, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
 ): ProjectDefinition {
-  const database = ensureDb();
   const id = proj.id || crypto.randomUUID();
   const now = Date.now();
-  database.run(
+  ensureDb().run(
     `INSERT INTO projects (id, name, description, agent_ids, skill_ids, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -655,15 +1036,14 @@ export function listProjectMessages(projectId: string): ProjectMessage[] {
 export function addProjectMessage(
   msg: Omit<ProjectMessage, 'id' | 'createdAt'>
 ): ProjectMessage {
-  const database = ensureDb();
   const id = crypto.randomUUID();
   const now = Date.now();
-  database.run(
+  ensureDb().run(
     `INSERT INTO project_messages (id, project_id, role, agent_id, agent_name, content, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [id, msg.projectId, msg.role, msg.agentId || null, msg.agentName || null, msg.content, now]
   );
-  database.run('UPDATE projects SET updated_at = ? WHERE id = ?', [now, msg.projectId]);
+  ensureDb().run('UPDATE projects SET updated_at = ? WHERE id = ?', [now, msg.projectId]);
   flushDb();
   return { ...msg, id, createdAt: now };
 }
@@ -684,10 +1064,9 @@ export function listProjectFiles(projectId: string): ProjectFile[] {
 }
 
 export function addProjectFile(file: Omit<ProjectFile, 'id' | 'addedAt'>): ProjectFile {
-  const database = ensureDb();
   const id = crypto.randomUUID();
   const now = Date.now();
-  database.run(
+  ensureDb().run(
     'INSERT INTO project_files (id, project_id, name, path, size, added_at) VALUES (?, ?, ?, ?, ?, ?)',
     [id, file.projectId, file.name, file.path, file.size, now]
   );
@@ -711,6 +1090,7 @@ export function listTaskRuns(limit = 50): TaskRun[] {
     status: String(r.status) as TaskRun['status'],
     steps: JSON.parse(String(r.steps_json || '[]')),
     finalOutput: String(r.final_output || ''),
+    totalTokens: r.total_tokens ? Number(r.total_tokens) : 0,
     createdAt: Number(r.created_at),
     finishedAt: r.finished_at ? Number(r.finished_at) : undefined,
     durationMs: r.duration_ms ? Number(r.duration_ms) : undefined,
@@ -718,14 +1098,14 @@ export function listTaskRuns(limit = 50): TaskRun[] {
 }
 
 export function saveTaskRun(run: TaskRun): void {
-  const database = ensureDb();
-  database.run(
-    `INSERT INTO task_runs (id, project_id, team_id, agent_id, strategy, prompt, status, steps_json, final_output, created_at, finished_at, duration_ms)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ensureDb().run(
+    `INSERT INTO task_runs (id, project_id, team_id, agent_id, strategy, prompt, status, steps_json, final_output, total_tokens, created_at, finished_at, duration_ms)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        status = excluded.status,
        steps_json = excluded.steps_json,
        final_output = excluded.final_output,
+       total_tokens = excluded.total_tokens,
        finished_at = excluded.finished_at,
        duration_ms = excluded.duration_ms`,
     [
@@ -738,6 +1118,7 @@ export function saveTaskRun(run: TaskRun): void {
       run.status,
       JSON.stringify(run.steps),
       run.finalOutput,
+      run.totalTokens || 0,
       run.createdAt,
       run.finishedAt || null,
       run.durationMs || null,
@@ -867,7 +1248,7 @@ export function saveSettings(partial: Partial<AppSettings>): AppSettings {
 // --- Backup Export / Import (excludes raw secrets) ---
 export function exportBackupJson(): string {
   const payload = {
-    version: 1,
+    version: 2,
     exportedAt: Date.now(),
     agents: listAgents(),
     teams: listTeams(),
@@ -875,6 +1256,8 @@ export function exportBackupJson(): string {
     projects: listProjects(),
     bookmarks: listBookmarks(),
     profiles: listBrowserProfiles(),
+    limits: listProviderLimits(),
+    voices: listSavedVoices().filter((v) => !v.isBuiltin),
     settings: getSettings(),
   };
   return JSON.stringify(payload, null, 2);
@@ -904,6 +1287,18 @@ export function importBackupJson(raw: string): { imported: number } {
   if (Array.isArray(data.projects)) {
     for (const p of data.projects) {
       saveProject(p);
+      imported++;
+    }
+  }
+  if (Array.isArray(data.voices)) {
+    for (const v of data.voices) {
+      saveVoice({ ...v, isBuiltin: false });
+      imported++;
+    }
+  }
+  if (Array.isArray(data.limits)) {
+    for (const l of data.limits) {
+      saveProviderLimit(l);
       imported++;
     }
   }

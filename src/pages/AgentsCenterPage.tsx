@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
+import { ProviderIcon } from '../components/ProviderIcon';
 import type { AIProviderDefinition, ProviderAccount } from '../../shared/types';
 
 type FilterMode = 'all' | 'connected' | 'disconnected' | 'api' | 'browser';
@@ -184,11 +185,8 @@ export const AgentsCenterPage: React.FC = () => {
               <div>
                 <div className="flex items-start justify-between gap-3 mb-3">
                   <div className="flex items-center gap-3">
-                    <div
-                      className="w-9 h-9 rounded-xl flex items-center justify-center border border-white/[0.08] bg-[#14171F] font-semibold text-[13px]"
-                      style={{ color: p.accentColor }}
-                    >
-                      {p.name.slice(0, 2).toUpperCase()}
+                    <div className="w-9 h-9 rounded-xl flex items-center justify-center border border-white/[0.08] bg-[#14171F]">
+                      <ProviderIcon providerId={p.id} size={20} />
                     </div>
                     <div>
                       <h3 className="text-[14px] font-semibold text-white">{p.name}</h3>

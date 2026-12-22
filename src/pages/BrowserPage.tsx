@@ -13,6 +13,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
+import { ProviderIcon } from '../components/ProviderIcon';
 
 export const BrowserPage: React.FC = () => {
   const {
@@ -296,10 +297,7 @@ export const BrowserPage: React.FC = () => {
                     className="p-3 rounded-xl bg-[#101217] hover:bg-[#161922] border border-white/[0.07] text-left transition-colors cursor-pointer"
                   >
                     <div className="flex items-center gap-2 mb-1">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: p.accentColor }}
-                      />
+                      <ProviderIcon providerId={p.id} size={16} />
                       <span className="text-[13px] font-medium text-white">{p.name}</span>
                     </div>
                     <span className="text-[11px] text-[#6D7688] truncate block">{p.webUrl}</span>

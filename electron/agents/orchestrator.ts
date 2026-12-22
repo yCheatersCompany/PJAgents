@@ -8,6 +8,8 @@ import type {
   TeamStrategy,
 } from '../../shared/types';
 import {
+  getSettings,
+  getTokenTelemetry,
   listAgents,
   listProjectMessages,
   listProviderAccounts,
@@ -49,7 +51,9 @@ async function runAgentStep(
   input: string,
   role: TaskStepResult['role'],
   extraSystem: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  projectId?: string,
+  reason?: string
 ): Promise<TaskStepResult> {
   const startedAt = Date.now();
   const accounts = listProviderAccounts();
@@ -66,6 +70,7 @@ async function runAgentStep(
       status: 'failed',
       input,
       output: '',
+      reason,
       error: `Nenhuma conta conectada vinculada ao agente "${agent.name}".`,
       startedAt,
       finishedAt: Date.now(),
@@ -79,6 +84,8 @@ async function runAgentStep(
       model: agent.model || account.model,
       systemPrompt: `${agent.systemPrompt}${extraSystem}`.trim(),
       userPrompt: input,
+      agentId: agent.id,
+      projectId,
       temperature: agent.temperature,
       maxTokens: agent.maxTokens,
       signal,
@@ -94,6 +101,10 @@ async function runAgentStep(
       status: 'completed',
       input,
       output: res.content,
+      reason,
+      promptTokens: res.promptTokens,
+      completionTokens: res.completionTokens,
+      totalTokens: res.totalTokens,
       startedAt,
       finishedAt,
       durationMs: finishedAt - startedAt,
@@ -112,6 +123,7 @@ async function runAgentStep(
         status: 'manual_required',
         input,
         output: `Este agente utiliza sessão manual no navegador (${agent.providerId}). Abra a aba dedicada no Navegador Multi-IA para concluir esta etapa.`,
+        reason,
         error: msg,
         startedAt,
         finishedAt,
@@ -128,6 +140,7 @@ async function runAgentStep(
       status: signal.aborted ? 'cancelled' : 'failed',
       input,
       output: '',
+      reason,
       error: msg,
       startedAt,
       finishedAt,
@@ -142,6 +155,47 @@ export function cancelTaskRun(runId: string): boolean {
   ctrl.abort();
   activeControllers.delete(runId);
   return true;
+}
+
+interface ChiefAssignment {
+  agentId: string;
+  subtask: string;
+  reason: string;
+}
+
+function parseChiefPlan(
+  rawText: string,
+  candidates: AgentDefinition[]
+): ChiefAssignment[] {
+  try {
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]) as { assignments?: ChiefAssignment[] };
+      if (Array.isArray(parsed.assignments) && parsed.assignments.length > 0) {
+        const valid = parsed.assignments
+          .filter(
+            (a) =>
+              a &&
+              typeof a.subtask === 'string' &&
+              candidates.some((c) => c.id === a.agentId)
+          )
+          .map((a) => ({
+            agentId: a.agentId,
+            subtask: a.subtask,
+            reason: a.reason || 'Selecionado pela IA Chefe por especialidade e tokens.',
+          }));
+        if (valid.length > 0) return valid;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+
+  return candidates.map((c) => ({
+    agentId: c.id,
+    subtask: `Atue na sua especialidade (${c.specialty}) para contribuir com este projeto.`,
+    reason: 'Delegação automática simultânea por especialidade.',
+  }));
 }
 
 export async function executeTaskRun(
@@ -160,6 +214,8 @@ export async function executeTaskRun(
   activeControllers.set(runId, controller);
 
   const allAgents = listAgents();
+  const accounts = listProviderAccounts();
+  const settings = getSettings();
   const team: TeamDefinition | undefined = params.teamId
     ? listTeams().find((t) => t.id === params.teamId)
     : undefined;
@@ -177,10 +233,12 @@ export async function executeTaskRun(
     status: 'running',
     steps: [],
     finalOutput: '',
+    totalTokens: 0,
     createdAt: Date.now(),
   };
 
   const emit = () => {
+    run.totalTokens = run.steps.reduce((acc, s) => acc + (s.totalTokens || 0), 0);
     saveTaskRun(run);
     win?.webContents.send('task:progress', { ...run });
   };
@@ -196,6 +254,8 @@ export async function executeTaskRun(
       targetAgents = team.memberAgentIds
         .map((id) => allAgents.find((a) => a.id === id))
         .filter((a): a is AgentDefinition => Boolean(a));
+    } else if (strategy === 'chief_auto') {
+      targetAgents = allAgents;
     } else if (params.agentId) {
       const found = allAgents.find((a) => a.id === params.agentId);
       if (found) targetAgents = [found];
@@ -205,13 +265,113 @@ export async function executeTaskRun(
       throw new Error('Nenhum agente válido selecionado para esta tarefa.');
     }
 
-    if (strategy === 'individual' || targetAgents.length === 1) {
+    if (strategy === 'chief_auto') {
+      // Pick the Chief AI agent (settings.chiefAgentId > team.leadAgentId > first API-connected agent)
+      const chiefAgent =
+        allAgents.find((a) => a.id === settings.chiefAgentId) ||
+        (team?.leadAgentId ? allAgents.find((a) => a.id === team.leadAgentId) : undefined) ||
+        targetAgents.find((a) => {
+          const acc = accounts.find((x) => x.id === a.accountId);
+          return acc && acc.authMethod === 'api';
+        }) ||
+        targetAgents[0];
+
+      const telemetry = getTokenTelemetry();
+      const workerPool = targetAgents.filter((a) => {
+        const acc = accounts.find((x) => x.id === a.accountId);
+        return Boolean(acc);
+      });
+
+      const rosterSummary = workerPool.map((a) => {
+        const stat = telemetry.byProvider.find((p) => p.providerId === a.providerId);
+        const acc = accounts.find((x) => x.id === a.accountId);
+        return {
+          agentId: a.id,
+          name: a.name,
+          provider: a.providerId,
+          model: a.model,
+          specialty: a.specialty,
+          mode: acc?.authMethod || 'api',
+          availableTokensToday: stat?.availableToday ?? 0,
+          utilizationPct: stat?.utilizationPct ?? 0,
+        };
+      });
+
+      const planningPrompt =
+        `Você é a IA Chefe do PJ AGENTS. Analise o pedido do usuário e distribua subtarefas simultâneas entre os agentes disponíveis considerando: (1) qualidade/especialidade de cada IA e (2) tokens disponíveis hoje (evite agentes saturados acima de 90%).\n\n` +
+        `Agentes disponíveis (JSON):\n${JSON.stringify(rosterSummary, null, 2)}\n\n` +
+        `Projeto / Pedido:\n${params.prompt}\n\n` +
+        `Responda EXCLUSIVAMENTE com um JSON válido no formato:\n` +
+        `{"assignments":[{"agentId":"...","subtask":"instrução objetiva","reason":"por que esta IA foi escolhida"}]}`;
+
+      const planStep = await runAgentStep(
+        chiefAgent,
+        planningPrompt,
+        'chief',
+        extraSystem,
+        controller.signal,
+        params.projectId,
+        'Planejamento inteligente e distribuição por especialidade + disponibilidade de tokens'
+      );
+      run.steps.push(planStep);
+      emit();
+
+      if (!controller.signal.aborted) {
+        const assignments = parseChiefPlan(planStep.output, workerPool);
+
+        // Execute ALL delegated subtasks simultaneously on the same project!
+        const workerResults = await Promise.all(
+          assignments.map((asgn) => {
+            const ag = workerPool.find((x) => x.id === asgn.agentId)!;
+            const fullInput = `Projeto principal:\n${params.prompt}\n\nSua subtarefa delegada pela IA Chefe:\n${asgn.subtask}`;
+            return runAgentStep(
+              ag,
+              fullInput,
+              'worker',
+              extraSystem,
+              controller.signal,
+              params.projectId,
+              asgn.reason
+            );
+          })
+        );
+        run.steps.push(...workerResults);
+        emit();
+
+        if (!controller.signal.aborted) {
+          const synthPrompt =
+            `Você é a IA Chefe consolidando o trabalho simultâneo da sua equipe para o projeto:\n${params.prompt}\n\n` +
+            `Entregas da equipe:\n` +
+            workerResults
+              .map(
+                (r) =>
+                  `### ${r.agentName} (${r.providerId} · ${r.model})\nMotivo: ${r.reason || '-'}\n${r.output || r.error || ''}`
+              )
+              .join('\n\n---\n\n') +
+            `\n\nIntegre tudo em uma entrega final coesa, clara e pronta para uso.`;
+
+          const synthStep = await runAgentStep(
+            chiefAgent,
+            synthPrompt,
+            'chief',
+            extraSystem,
+            controller.signal,
+            params.projectId,
+            'Síntese final executiva da IA Chefe'
+          );
+          run.steps.push(synthStep);
+          run.finalOutput = synthStep.output || synthStep.error || '';
+          run.status = synthStep.status === 'completed' ? 'completed' : 'failed';
+        }
+      }
+    } else if (strategy === 'individual' || targetAgents.length === 1) {
       const step = await runAgentStep(
         targetAgents[0],
         params.prompt,
         'participant',
         extraSystem,
-        controller.signal
+        controller.signal,
+        params.projectId
       );
       run.steps.push(step);
       run.finalOutput = step.output || step.error || '';
@@ -219,7 +379,14 @@ export async function executeTaskRun(
     } else if (strategy === 'parallel' || strategy === 'compare') {
       const results = await Promise.all(
         targetAgents.map((ag) =>
-          runAgentStep(ag, params.prompt, 'participant', extraSystem, controller.signal)
+          runAgentStep(
+            ag,
+            params.prompt,
+            'participant',
+            extraSystem,
+            controller.signal,
+            params.projectId
+          )
         )
       );
       run.steps.push(...results);
@@ -236,7 +403,8 @@ export async function executeTaskRun(
           currentInput,
           'worker',
           extraSystem,
-          controller.signal
+          controller.signal,
+          params.projectId
         );
         run.steps.push(step);
         emit();
@@ -257,7 +425,14 @@ export async function executeTaskRun(
 
       const workerResults = await Promise.all(
         activeWorkers.map((ag) =>
-          runAgentStep(ag, params.prompt, 'worker', extraSystem, controller.signal)
+          runAgentStep(
+            ag,
+            params.prompt,
+            'worker',
+            extraSystem,
+            controller.signal,
+            params.projectId
+          )
         )
       );
       run.steps.push(...workerResults);
@@ -275,7 +450,8 @@ export async function executeTaskRun(
           reviewPrompt,
           'reviewer',
           extraSystem,
-          controller.signal
+          controller.signal,
+          params.projectId
         );
         run.steps.push(reviewStep);
         run.finalOutput = reviewStep.output || reviewStep.error || '';

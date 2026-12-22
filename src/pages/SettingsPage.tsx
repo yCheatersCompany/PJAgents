@@ -6,23 +6,67 @@ import {
   LogOut,
   ExternalLink,
   CheckCircle2,
+  Volume2,
+  Plus,
+  Trash2,
+  Search,
+  Star,
 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
-import type { AppSettings } from '../../shared/types';
+import { ProviderIcon } from '../components/ProviderIcon';
+import { playBase64Audio } from '../utils/voicePlayer';
+import type { AppSettings, FishVoiceSearchResult } from '../../shared/types';
 
 type SettingsTab =
   | 'geral'
   | 'aparencia'
+  | 'voz'
   | 'contas'
   | 'agentes'
   | 'privacidade'
   | 'atualizacoes'
   | 'sobre';
 
+const ACCENT_PRESETS = [
+  { label: 'Branco', value: '#FFFFFF' },
+  { label: 'Azul', value: '#4E8DF5' },
+  { label: 'Esmeralda', value: '#10A37F' },
+  { label: 'Violeta', value: '#8B5CF6' },
+  { label: 'Âmbar', value: '#F59E0B' },
+  { label: 'Ciano', value: '#22B8CF' },
+];
+
+const SURFACE_PRESETS = [
+  { label: 'Grafite', value: '#090A0D' },
+  { label: 'Obsidian', value: '#050507' },
+  { label: 'Slate', value: '#0C1017' },
+  { label: 'Charcoal', value: '#111216' },
+];
+
 export const SettingsPage: React.FC = () => {
-  const { settings, updater, accounts, setUpdater, setAuth, hydrateAll, pushToast } =
-    useAppStore();
-  const [tab, setTab] = useState<SettingsTab>('geral');
+  const {
+    settings,
+    updater,
+    accounts,
+    agents,
+    voices,
+    voiceStatus,
+    setUpdater,
+    setAuth,
+    hydrateAll,
+    refreshSystem,
+    pushToast,
+  } = useAppStore();
+  const [tab, setTab] = useState<SettingsTab>('aparencia');
+
+  // Fish Audio Voice state
+  const [fishKeyInput, setFishKeyInput] = useState('');
+  const [newVoiceName, setNewVoiceName] = useState('');
+  const [newVoiceId, setNewVoiceId] = useState('');
+  const [newVoiceLang, setNewVoiceLang] = useState('pt-BR');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<FishVoiceSearchResult[]>([]);
+  const [searchingVoices, setSearchingVoices] = useState(false);
 
   const updateSetting = async (patch: Partial<AppSettings>) => {
     await window.pjAgents.settings.save(patch);
@@ -30,11 +74,64 @@ export const SettingsPage: React.FC = () => {
     pushToast('Configuração salva.', 'success');
   };
 
+  const handleSaveFishKey = async () => {
+    if (!fishKeyInput.trim()) return;
+    await window.pjAgents.voice.setApiKey(fishKeyInput.trim());
+    setFishKeyInput('');
+    await refreshSystem();
+    pushToast('Chave Fish Audio cifrada em AES-256-GCM.', 'success');
+  };
+
+  const handleAddVoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newVoiceName.trim() || !newVoiceId.trim()) return;
+    await window.pjAgents.voice.save({
+      name: newVoiceName.trim(),
+      referenceId: newVoiceId.trim(),
+      description: 'Voz personalizada da plataforma Fish Audio',
+      language: newVoiceLang,
+      isBuiltin: false,
+      isDefault: false,
+    });
+    setNewVoiceName('');
+    setNewVoiceId('');
+    await refreshSystem();
+    pushToast('Voz salva na sua biblioteca.', 'success');
+  };
+
+  const handleTestVoice = async (referenceId: string) => {
+    const res = await window.pjAgents.voice.synthesize({
+      text: 'Olá. Sou a IA Chefe do PJ AGENTS. Todos os sistemas estão operacionais.',
+      referenceId: referenceId || undefined,
+      model: settings.fishAudioModel || 's1',
+    });
+    if (!res.ok || !res.audioBase64) {
+      pushToast(res.error || 'Erro ao testar voz.', 'error');
+      return;
+    }
+    await playBase64Audio(res.audioBase64, res.mimeType);
+  };
+
+  const handleSearchVoices = async () => {
+    setSearchingVoices(true);
+    try {
+      const res = await window.pjAgents.voice.search(searchQuery);
+      if (!res.ok) {
+        pushToast(res.error || 'Falha ao buscar vozes Fish Audio.', 'error');
+      } else {
+        setSearchResults(res.items);
+      }
+    } finally {
+      setSearchingVoices(false);
+    }
+  };
+
   const tabs: Array<[SettingsTab, string]> = [
     ['geral', 'Geral'],
     ['aparencia', 'Aparência'],
+    ['voz', 'Voz (Fish Audio)'],
     ['contas', 'Contas'],
-    ['agentes', 'Agentes'],
+    ['agentes', 'Agentes & Chefe'],
     ['privacidade', 'Privacidade'],
     ['atualizacoes', 'Atualizações'],
     ['sobre', 'Sobre'],
@@ -45,7 +142,7 @@ export const SettingsPage: React.FC = () => {
       <div>
         <h1 className="text-xl font-semibold text-white tracking-tight">Configurações</h1>
         <p className="text-[13px] text-[#7F8899]">
-          Preferências locais vinculadas ao seu perfil autenticado.
+          Personalize cores, fontes, animações, voz da IA Chefe e preferências de segurança.
         </p>
       </div>
 
@@ -118,37 +215,333 @@ export const SettingsPage: React.FC = () => {
         )}
 
         {tab === 'aparencia' && (
-          <>
-            <div className="flex items-center justify-between">
+          <div className="space-y-5">
+            <div>
+              <div className="text-[13.5px] font-medium text-white mb-2">Cor de destaque</div>
+              <div className="flex flex-wrap items-center gap-2">
+                {ACCENT_PRESETS.map((c) => (
+                  <button
+                    key={c.value}
+                    onClick={() => updateSetting({ accentColor: c.value })}
+                    className={`h-8 px-3 rounded-full text-[12px] border flex items-center gap-2 cursor-pointer ${
+                      settings.accentColor === c.value
+                        ? 'border-white text-white bg-white/[0.08]'
+                        : 'border-white/[0.08] text-[#9AA3B5] bg-[#090A0D]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full"
+                      style={{ backgroundColor: c.value }}
+                    />
+                    {c.label}
+                  </button>
+                ))}
+                <input
+                  type="color"
+                  value={settings.accentColor || '#FFFFFF'}
+                  onChange={(e) => updateSetting({ accentColor: e.target.value })}
+                  className="h-8 w-10 rounded-lg bg-transparent border border-white/[0.1] cursor-pointer"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[13.5px] font-medium text-white mb-2">Cor de fundo</div>
+              <div className="flex flex-wrap items-center gap-2">
+                {SURFACE_PRESETS.map((c) => (
+                  <button
+                    key={c.value}
+                    onClick={() => updateSetting({ surfaceColor: c.value })}
+                    className={`h-8 px-3 rounded-full text-[12px] border flex items-center gap-2 cursor-pointer ${
+                      settings.surfaceColor === c.value
+                        ? 'border-white text-white bg-white/[0.08]'
+                        : 'border-white/[0.08] text-[#9AA3B5] bg-[#090A0D]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/20"
+                      style={{ backgroundColor: c.value }}
+                    />
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <div className="text-[13.5px] font-medium text-white">Densidade da interface</div>
-                <div className="text-[12px] text-[#7F8899]">Espaçamento entre cards e listas</div>
+                <label className="block text-[12.5px] font-medium text-white mb-1.5">
+                  Fonte da interface
+                </label>
+                <select
+                  value={settings.fontFamily}
+                  onChange={(e) =>
+                    updateSetting({ fontFamily: e.target.value as AppSettings['fontFamily'] })
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[13px] text-white outline-none"
+                >
+                  <option value="Inter">Inter (Padrão)</option>
+                  <option value="Segoe UI">Segoe UI</option>
+                  <option value="JetBrains Mono">JetBrains Mono</option>
+                  <option value="Space Grotesk">Space Grotesk</option>
+                  <option value="System">Sistema</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[12.5px] font-medium text-white mb-1.5">
+                  Velocidade das animações
+                </label>
+                <select
+                  value={settings.animationSpeed}
+                  onChange={(e) =>
+                    updateSetting({
+                      animationSpeed: e.target.value as AppSettings['animationSpeed'],
+                    })
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[13px] text-white outline-none"
+                >
+                  <option value="smooth">Suave</option>
+                  <option value="fast">Rápida</option>
+                  <option value="off">Desligada</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[12.5px] font-medium text-white mb-1.5">
+                  Escala ({Math.round((settings.scale || 1) * 100)}%)
+                </label>
+                <input
+                  type="range"
+                  min={0.9}
+                  max={1.15}
+                  step={0.05}
+                  value={settings.scale || 1}
+                  onChange={(e) => updateSetting({ scale: Number(e.target.value) })}
+                  className="w-full accent-white cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[12.5px] font-medium text-white mb-1.5">
+                  Densidade
+                </label>
+                <select
+                  value={settings.density}
+                  onChange={(e) =>
+                    updateSetting({ density: e.target.value as AppSettings['density'] })
+                  }
+                  className="w-full h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[13px] text-white outline-none"
+                >
+                  <option value="comfortable">Confortável</option>
+                  <option value="compact">Compacta</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'voz' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.06]">
+              <div className="flex items-center gap-3">
+                <ProviderIcon providerId="fishaudio" size={24} />
+                <div>
+                  <div className="text-[14px] font-semibold text-white">
+                    Fish Audio — Voz da IA Chefe
+                  </div>
+                  <div className="text-[12px] text-[#7F8899]">
+                    {voiceStatus.configured
+                      ? `Conectado (${voiceStatus.maskedKey}) · Cifrado em AES-256-GCM`
+                      : 'Chave não configurada'}
+                  </div>
+                </div>
               </div>
               <select
-                value={settings.density}
-                onChange={(e) =>
-                  updateSetting({ density: e.target.value as AppSettings['density'] })
-                }
-                className="h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[13px] text-white outline-none"
+                value={settings.fishAudioModel}
+                onChange={(e) => updateSetting({ fishAudioModel: e.target.value })}
+                className="h-8 px-3 rounded-full bg-[#090A0D] border border-white/[0.08] text-[12px] text-white outline-none"
               >
-                <option value="comfortable">Confortável</option>
-                <option value="compact">Compacta</option>
+                <option value="s1">Modelo S1 (Baixa latência)</option>
+                <option value="speech-1.6">Speech 1.6</option>
+                <option value="speech-1.5">Speech 1.5</option>
               </select>
             </div>
 
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-[13.5px] font-medium text-white">Animações suaves</div>
-                <div className="text-[12px] text-[#7F8899]">Transições de página e microinterações</div>
-              </div>
+            <div className="flex gap-2">
               <input
-                type="checkbox"
-                checked={settings.animations}
-                onChange={(e) => updateSetting({ animations: e.target.checked })}
-                className="w-4 h-4 accent-white cursor-pointer"
+                type="password"
+                value={fishKeyInput}
+                onChange={(e) => setFishKeyInput(e.target.value)}
+                placeholder="Atualizar FISH_API_KEY (armazenada cifrada localmente)"
+                className="flex-1 h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[13px] text-white outline-none"
               />
+              <button
+                onClick={handleSaveFishKey}
+                className="h-9 px-4 rounded-full bg-white text-[#090A0D] text-[12.5px] font-medium cursor-pointer"
+              >
+                Salvar Chave
+              </button>
             </div>
-          </>
+
+            {/* Saved Voices */}
+            <div className="space-y-2.5">
+              <h3 className="text-[13px] font-medium text-white">Vozes Salvas</h3>
+              <div className="space-y-2">
+                {voices.map((v) => (
+                  <div
+                    key={v.id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#14171F] border border-white/[0.06]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-medium text-white truncate">
+                          {v.name}
+                        </span>
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#9AA3B5]">
+                          {v.language}
+                        </span>
+                        {v.isDefault && (
+                          <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                            Padrão
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#6D7688] truncate">
+                        ID: {v.referenceId || 'padrão do modelo'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => handleTestVoice(v.referenceId)}
+                        className="h-7 px-2.5 rounded-full bg-sky-500/15 text-sky-300 text-[11px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <Volume2 className="w-3 h-3" />
+                        Testar
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await window.pjAgents.voice.save({ ...v, isDefault: true });
+                          await window.pjAgents.settings.save({ selectedVoiceId: v.id });
+                          await refreshSystem();
+                          pushToast(`Voz padrão definida: ${v.name}`, 'success');
+                        }}
+                        title="Definir como padrão"
+                        className="p-1.5 rounded-full hover:bg-white/[0.08] text-[#8A93A4] hover:text-amber-300 cursor-pointer"
+                      >
+                        <Star className="w-3.5 h-3.5" />
+                      </button>
+                      {!v.isBuiltin && (
+                        <button
+                          onClick={async () => {
+                            await window.pjAgents.voice.delete(v.id);
+                            await refreshSystem();
+                          }}
+                          className="p-1.5 rounded-full hover:bg-red-500/20 text-[#8A93A4] hover:text-red-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Save custom voice by Fish Audio ID */}
+            <form onSubmit={handleAddVoice} className="space-y-2.5 pt-3 border-t border-white/[0.06]">
+              <h3 className="text-[13px] font-medium text-white">Adicionar Voz por ID</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  required
+                  value={newVoiceName}
+                  onChange={(e) => setNewVoiceName(e.target.value)}
+                  placeholder="Nome da voz"
+                  className="h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[12.5px] text-white outline-none"
+                />
+                <input
+                  required
+                  value={newVoiceId}
+                  onChange={(e) => setNewVoiceId(e.target.value)}
+                  placeholder="Reference ID Fish Audio"
+                  className="h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[12.5px] text-white outline-none"
+                />
+                <div className="flex gap-2">
+                  <select
+                    value={newVoiceLang}
+                    onChange={(e) => setNewVoiceLang(e.target.value)}
+                    className="flex-1 h-9 px-2.5 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[12.5px] text-white outline-none"
+                  >
+                    <option value="pt-BR">pt-BR</option>
+                    <option value="en-US">en-US</option>
+                    <option value="es">es</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="h-9 px-3.5 rounded-full bg-white text-[#090A0D] text-[12px] font-medium flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Salvar
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {/* Search Fish Audio catalog */}
+            <div className="space-y-2.5 pt-3 border-t border-white/[0.06]">
+              <h3 className="text-[13px] font-medium text-white">Explorar Vozes da Plataforma</h3>
+              <div className="flex gap-2">
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar voz (ex: portuguese, narrator...)"
+                  className="flex-1 h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[12.5px] text-white outline-none"
+                />
+                <button
+                  onClick={handleSearchVoices}
+                  disabled={searchingVoices}
+                  className="h-9 px-4 rounded-full bg-[#14171F] border border-white/[0.08] text-[12px] text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>{searchingVoices ? 'Buscando...' : 'Buscar'}</span>
+                </button>
+              </div>
+              {searchResults.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto">
+                  {searchResults.map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-2.5 rounded-xl bg-[#14171F] border border-white/[0.06] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] text-white font-medium truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-[10.5px] text-[#6D7688] truncate">{item.id}</div>
+                      </div>
+                      <button
+                        onClick={async () => {
+                          await window.pjAgents.voice.save({
+                            name: item.title,
+                            referenceId: item.id,
+                            description: item.description || 'Voz da comunidade Fish Audio',
+                            language: item.languages[0] || 'pt-BR',
+                            isBuiltin: false,
+                            isDefault: false,
+                          });
+                          await refreshSystem();
+                          pushToast(`Voz "${item.title}" salva!`, 'success');
+                        }}
+                        className="h-7 px-2.5 rounded-full bg-white text-[#090A0D] text-[11px] font-medium shrink-0 cursor-pointer"
+                      >
+                        Salvar
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         )}
 
         {tab === 'contas' && (
@@ -171,6 +564,27 @@ export const SettingsPage: React.FC = () => {
 
         {tab === 'agentes' && (
           <>
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-[13.5px] font-medium text-white">IA Chefe padrão</div>
+                <div className="text-[12px] text-[#7F8899]">
+                  Coordena e distribui projetos simultâneos entre os agentes
+                </div>
+              </div>
+              <select
+                value={settings.chiefAgentId}
+                onChange={(e) => updateSetting({ chiefAgentId: e.target.value })}
+                className="h-9 px-3 rounded-xl bg-[#090A0D] border border-white/[0.08] text-[13px] text-white outline-none"
+              >
+                <option value="">Automática (melhor API conectada)</option>
+                {agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} ({a.providerId})
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-[13.5px] font-medium text-white">Modelo padrão</div>
@@ -287,7 +701,7 @@ export const SettingsPage: React.FC = () => {
             <h2 className="text-[16px] font-semibold text-white">PJ AGENTS</h2>
             <p className="text-[13px] text-[#9AA3B5]">
               Escritório Digital de Agentes de Inteligência Artificial — desenvolvido por
-              yCheatersCompany.
+              yCheatersCompany. Blindado com AES-256-GCM + DPAPI.
             </p>
             <button
               onClick={() =>

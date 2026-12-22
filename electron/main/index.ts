@@ -32,8 +32,10 @@ import {
   deleteProviderAccount,
   deleteSkill,
   deleteTeam,
+  deleteVoice,
   exportBackupJson,
   getSettings,
+  getTokenTelemetry,
   importBackupJson,
   initUserDatabase,
   listAgents,
@@ -44,16 +46,28 @@ import {
   listProjectMessages,
   listProjects,
   listProviderAccounts,
+  listProviderLimits,
+  listSavedVoices,
   listSkills,
   listTaskRuns,
   listTeams,
   saveAgent,
   saveProject,
   saveProviderAccount,
+  saveProviderLimit,
   saveSettings,
   saveSkill,
   saveTeam,
+  saveVoice,
 } from '../database/db';
+import { getSecurityStatus } from '../security/aes256Shield';
+import {
+  getFishApiKey,
+  getFishStatus,
+  searchFishVoices,
+  setFishApiKey,
+  synthesizeFishSpeech,
+} from '../voice/fishAudio';
 import { testProviderConnection } from '../providers/adapter';
 import { cancelTaskRun, executeTaskRun } from '../agents/orchestrator';
 import {
@@ -117,6 +131,7 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true,
       webviewTag: true,
+      devTools: !app.isPackaged,
     },
   });
 
@@ -430,6 +445,49 @@ app.whenReady().then(async () => {
   ipcMain.handle('browser:deleteProfile', async (_e, id: string) => {
     await ensureUserDbForSession();
     deleteBrowserProfile(id);
+  });
+
+  // --- PJ System Telemetry & Limits IPC ---
+  ipcMain.handle('security:status', () => getSecurityStatus());
+  ipcMain.handle('system:telemetry', async (_e, baselineDays?: number) => {
+    await ensureUserDbForSession();
+    return getTokenTelemetry(baselineDays);
+  });
+  ipcMain.handle('system:limits', async () => {
+    await ensureUserDbForSession();
+    return listProviderLimits();
+  });
+  ipcMain.handle('system:saveLimit', async (_e, limit) => {
+    await ensureUserDbForSession();
+    return saveProviderLimit(limit);
+  });
+
+  // --- Fish Audio Voice IPC ---
+  ipcMain.handle('voice:status', () => {
+    getFishApiKey();
+    return getFishStatus();
+  });
+  ipcMain.handle('voice:setApiKey', (_e, key: string) => {
+    setFishApiKey(key);
+    return getFishStatus();
+  });
+  ipcMain.handle(
+    'voice:synthesize',
+    (_e, params: { text: string; referenceId?: string; model?: string }) =>
+      synthesizeFishSpeech(params)
+  );
+  ipcMain.handle('voice:search', (_e, query?: string) => searchFishVoices(query || ''));
+  ipcMain.handle('voice:listSaved', async () => {
+    await ensureUserDbForSession();
+    return listSavedVoices();
+  });
+  ipcMain.handle('voice:save', async (_e, v) => {
+    await ensureUserDbForSession();
+    return saveVoice(v);
+  });
+  ipcMain.handle('voice:delete', async (_e, id: string) => {
+    await ensureUserDbForSession();
+    deleteVoice(id);
   });
 
   // --- Settings & Backup IPC ---

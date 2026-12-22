@@ -7,11 +7,16 @@ import type {
   ProjectDefinition,
   ProjectMessage,
   ProviderAccount,
+  ProviderTokenLimit,
+  SavedVoice,
+  SecurityStatus,
   SkillDefinition,
   TaskRun,
   TeamDefinition,
   TeamStrategy,
+  TokenTelemetrySummary,
   UpdateState,
+  FishVoiceSearchResult,
 } from '../../shared/types';
 
 const api = {
@@ -127,6 +132,42 @@ const api = {
       ipcRenderer.on('browser:open-tab-request', listener);
       return () => ipcRenderer.removeListener('browser:open-tab-request', listener);
     },
+  },
+  security: {
+    status: () => ipcRenderer.invoke('security:status') as Promise<SecurityStatus>,
+  },
+  system: {
+    telemetry: (baselineDays?: number) =>
+      ipcRenderer.invoke('system:telemetry', baselineDays) as Promise<TokenTelemetrySummary>,
+    limits: () => ipcRenderer.invoke('system:limits') as Promise<ProviderTokenLimit[]>,
+    saveLimit: (limit: ProviderTokenLimit) =>
+      ipcRenderer.invoke('system:saveLimit', limit) as Promise<ProviderTokenLimit>,
+  },
+  voice: {
+    status: () =>
+      ipcRenderer.invoke('voice:status') as Promise<{ configured: boolean; maskedKey?: string }>,
+    setApiKey: (key: string) =>
+      ipcRenderer.invoke('voice:setApiKey', key) as Promise<{
+        configured: boolean;
+        maskedKey?: string;
+      }>,
+    synthesize: (params: { text: string; referenceId?: string; model?: string }) =>
+      ipcRenderer.invoke('voice:synthesize', params) as Promise<{
+        ok: boolean;
+        audioBase64?: string;
+        mimeType?: string;
+        error?: string;
+      }>,
+    search: (query?: string) =>
+      ipcRenderer.invoke('voice:search', query) as Promise<{
+        ok: boolean;
+        items: FishVoiceSearchResult[];
+        error?: string;
+      }>,
+    listSaved: () => ipcRenderer.invoke('voice:listSaved') as Promise<SavedVoice[]>,
+    save: (v: Omit<SavedVoice, 'id' | 'createdAt'> & { id?: string }) =>
+      ipcRenderer.invoke('voice:save', v) as Promise<SavedVoice>,
+    delete: (id: string) => ipcRenderer.invoke('voice:delete', id),
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get') as Promise<AppSettings>,

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, Users, Cpu, X, Edit2 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
+import { ProviderIcon } from '../components/ProviderIcon';
 import type { AgentDefinition, TeamDefinition, TeamStrategy } from '../../shared/types';
 
 export const TeamsPage: React.FC = () => {
@@ -154,8 +155,8 @@ export const TeamsPage: React.FC = () => {
                   <div>
                     <div className="flex items-start justify-between mb-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-[#14171F] border border-white/[0.08] flex items-center justify-center text-[12px] font-bold text-white">
-                          {a.avatar}
+                        <div className="w-9 h-9 rounded-xl bg-[#14171F] border border-white/[0.08] flex items-center justify-center">
+                          <ProviderIcon providerId={a.providerId} size={20} />
                         </div>
                         <div>
                           <h3 className="text-[14px] font-semibold text-white">{a.name}</h3>

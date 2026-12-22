@@ -3,6 +3,10 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --pj-bg: #090A0D;
+    --pj-accent: #FFFFFF;
+    --pj-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --pj-anim-ms: 180ms;
   }
 
   * {
@@ -17,15 +21,15 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #090A0D;
+    background-color: var(--pj-bg);
     color: #E8EBF0;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--pj-font);
     -webkit-font-smoothing: antialiased;
   }
 }
 
 .radial-canvas {
-  background-color: #090A0D;
+  background-color: var(--pj-bg);
   background-image:
     radial-gradient(ellipse 65% 45% at 50% -10%, rgba(255, 255, 255, 0.045), transparent),
     radial-gradient(ellipse 40% 30% at 85% 95%, rgba(110, 130, 180, 0.03), transparent);

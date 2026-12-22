@@ -10,6 +10,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useAppStore } from '../stores/appStore';
+import { ProviderIcon } from '../components/ProviderIcon';
 
 export const HomePage: React.FC = () => {
   const { auth, accounts, agents, teams, projects, taskRuns, skills, setPage, openBrowserTab, providers } =
@@ -97,10 +98,7 @@ export const HomePage: React.FC = () => {
                 }
                 className="flex items-center gap-2.5 p-3 rounded-xl bg-[#14171F] hover:bg-[#191D27] border border-white/[0.06] text-left transition-colors cursor-pointer"
               >
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: p.accentColor }}
-                />
+                <ProviderIcon providerId={p.id} size={18} className="shrink-0" />
                 <div className="min-w-0">
                   <div className="text-[13px] font-medium text-white truncate">{p.name}</div>
                   <div className="text-[11px] text-[#7F8899] truncate">{p.vendor}</div>

@@ -6,6 +6,7 @@ export type NavPage =
   | 'teams'
   | 'projects'
   | 'skills'
+  | 'system'
   | 'history'
   | 'integrations'
   | 'settings';
@@ -46,6 +47,7 @@ export interface AIProviderDefinition {
   models: string[];
   supportsMultiAccount: boolean;
   apiFormat?: 'openai' | 'anthropic' | 'gemini';
+  costPer1MTokensUsd?: number;
 }
 
 export interface ProviderAccount {
@@ -122,7 +124,8 @@ export type TeamStrategy =
   | 'parallel'
   | 'sequential'
   | 'compare'
-  | 'review';
+  | 'review'
+  | 'chief_auto';
 
 export interface TeamDefinition {
   id: string;
@@ -149,10 +152,14 @@ export interface TaskStepResult {
   agentName: string;
   providerId: string;
   model: string;
-  role: 'lead' | 'worker' | 'reviewer' | 'participant';
+  role: 'lead' | 'worker' | 'reviewer' | 'participant' | 'chief';
   status: StepStatus;
   input: string;
   output: string;
+  reason?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
   error?: string;
   startedAt: number;
   finishedAt?: number;
@@ -169,6 +176,7 @@ export interface TaskRun {
   status: StepStatus;
   steps: TaskStepResult[];
   finalOutput: string;
+  totalTokens?: number;
   createdAt: number;
   finishedAt?: number;
   durationMs?: number;
@@ -215,6 +223,86 @@ export interface ProjectFile {
   addedAt: number;
 }
 
+export interface TokenUsageRecord {
+  id: string;
+  providerId: string;
+  accountId: string;
+  agentId?: string;
+  projectId?: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  durationMs: number;
+  createdAt: number;
+}
+
+export interface ProviderTokenLimit {
+  providerId: string;
+  dailyLimitTokens: number;
+  monthlyLimitTokens: number;
+  costPer1MTokensUsd: number;
+}
+
+export interface ProviderTokenStats {
+  providerId: string;
+  usedToday: number;
+  used7d: number;
+  used30d: number;
+  used365d: number;
+  cost30dUsd: number;
+  sessionsCount: number;
+  dailyLimit: number;
+  monthlyLimit: number;
+  availableToday: number;
+  utilizationPct: number;
+}
+
+export interface TokenTelemetrySummary {
+  totalUsedToday: number;
+  totalUsed7d: number;
+  totalUsed30d: number;
+  totalUsed365d: number;
+  projected7d: number;
+  projected30d: number;
+  projected365d: number;
+  estimatedCost7dUsd: number;
+  estimatedCost30dUsd: number;
+  estimatedCost365dUsd: number;
+  activeSessionsCount: number;
+  totalCallsCount: number;
+  baselineWindowDays: number;
+  dailySeries: Array<{ date: string; tokens: number; calls: number }>;
+  byProvider: ProviderTokenStats[];
+}
+
+export interface SavedVoice {
+  id: string;
+  name: string;
+  referenceId: string;
+  description: string;
+  language: string;
+  isBuiltin: boolean;
+  isDefault: boolean;
+  createdAt: number;
+}
+
+export interface FishVoiceSearchResult {
+  id: string;
+  title: string;
+  description: string;
+  languages: string[];
+  author?: string;
+}
+
+export interface SecurityStatus {
+  encryption: string;
+  dpapiAvailable: boolean;
+  keyBoundToMachine: boolean;
+  dbEncryptedAtRest: boolean;
+}
+
 export interface AppSettings {
   language: 'pt-BR' | 'en-US';
   launchOnStartup: boolean;
@@ -223,9 +311,20 @@ export interface AppSettings {
   density: 'compact' | 'comfortable';
   scale: number;
   animations: boolean;
+  animationSpeed: 'off' | 'fast' | 'smooth';
+  accentColor: string;
+  surfaceColor: string;
+  fontFamily: 'Inter' | 'Segoe UI' | 'JetBrains Mono' | 'Space Grotesk' | 'System';
+  borderRadius: 'sharp' | 'default' | 'rounded';
   defaultModel: string;
   maxExecutionSeconds: number;
   updateChannel: 'stable' | 'beta';
+  chiefAgentId: string;
+  voiceEnabled: boolean;
+  selectedVoiceId: string;
+  fishAudioModel: string;
+  projectionBaselineDays: number;
+  monthlyBudgetUsd: number;
 }
 
 export type UpdateStatus =
@@ -245,11 +344,4 @@ export interface UpdateState {
   releaseNotes?: string;
   progress?: number;
   error?: string;
-}
-
-export interface BootProgress {
-  step: string;
-  message: string;
-  progress: number;
-  done: boolean;
 }
