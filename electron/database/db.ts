@@ -53,7 +53,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   chiefAgentId: '',
   voiceEnabled: false,
   selectedVoiceId: '',
-  fishAudioModel: 's1',
+  fishAudioModel: 's2.1-pro-free',
   projectionBaselineDays: 7,
   monthlyBudgetUsd: 50,
 };

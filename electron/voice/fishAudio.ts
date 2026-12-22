@@ -92,15 +92,29 @@ export async function synthesizeFishSpeech(params: {
       body.reference_id = params.referenceId.trim();
     }
 
-    const res = await fetch(`${FISH_API_BASE}/v1/tts`, {
+    const selectedModel = params.model || 's2.1-pro-free';
+    let res = await fetch(`${FISH_API_BASE}/v1/tts`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
-        model: params.model || 's1',
+        model: selectedModel,
       },
       body: JSON.stringify(body),
     });
+
+    // Automatic fallback to free Fish Audio model if paid model returns 402
+    if (res.status === 402 && selectedModel !== 's2.1-pro-free') {
+      res = await fetch(`${FISH_API_BASE}/v1/tts`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          model: 's2.1-pro-free',
+        },
+        body: JSON.stringify(body),
+      });
+    }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');

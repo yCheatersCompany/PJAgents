@@ -135,7 +135,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     chiefAgentId: '',
     voiceEnabled: false,
     selectedVoiceId: '',
-    fishAudioModel: 's1',
+    fishAudioModel: 's2.1-pro-free',
     projectionBaselineDays: 7,
     monthlyBudgetUsd: 50,
   },

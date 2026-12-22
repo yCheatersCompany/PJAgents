@@ -70,7 +70,7 @@ export const OfficePage: React.FC = () => {
       const res = await window.pjAgents.voice.synthesize({
         text,
         referenceId: activeVoice?.referenceId || undefined,
-        model: settings.fishAudioModel || 's1',
+        model: settings.fishAudioModel || 's2.1-pro-free',
       });
       if (!res.ok || !res.audioBase64) {
         pushToast(res.error || 'Falha ao gerar voz.', 'error');

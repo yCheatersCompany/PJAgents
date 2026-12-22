@@ -103,7 +103,7 @@ export const SettingsPage: React.FC = () => {
     const res = await window.pjAgents.voice.synthesize({
       text: 'Olá. Sou a IA Chefe do PJ AGENTS. Todos os sistemas estão operacionais.',
       referenceId: referenceId || undefined,
-      model: settings.fishAudioModel || 's1',
+      model: settings.fishAudioModel || 's2.1-pro-free',
     });
     if (!res.ok || !res.audioBase64) {
       pushToast(res.error || 'Erro ao testar voz.', 'error');
@@ -362,9 +362,10 @@ export const SettingsPage: React.FC = () => {
                 onChange={(e) => updateSetting({ fishAudioModel: e.target.value })}
                 className="h-8 px-3 rounded-full bg-[#090A0D] border border-white/[0.08] text-[12px] text-white outline-none"
               >
-                <option value="s1">Modelo S1 (Baixa latência)</option>
-                <option value="speech-1.6">Speech 1.6</option>
-                <option value="speech-1.5">Speech 1.5</option>
+                <option value="s2.1-pro-free">S2.1 Pro Free (Gratuito / Ilimitado)</option>
+                <option value="s1">S1 (Requer créditos)</option>
+                <option value="speech-1.6">Speech 1.6 (Requer créditos)</option>
+                <option value="speech-1.5">Speech 1.5 (Requer créditos)</option>
               </select>
             </div>
 

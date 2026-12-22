@@ -2,9 +2,30 @@ import { BUILTIN_PROVIDERS } from '../../shared/providers';
 import type { AIProviderDefinition, ProviderAccount } from '../../shared/types';
 import {
   getProviderApiKey,
+  listProviderAccounts,
   recordTokenUsage,
   updateProviderAccountStatus,
 } from '../database/db';
+
+// Cooldown map ported from Petter AI key rotation: accountId/model -> cooldownUntil timestamp
+const accountCooldowns = new Map<string, number>();
+const OPENROUTER_FREE_CASCADE = [
+  'nvidia/nemotron-3.5-lightning:free',
+  'meta/muse-ember-1.1:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'qwen/qwen3-coder:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'google/gemma-4-31b-it:free',
+];
+
+function isCoolingDown(key: string): boolean {
+  const until = accountCooldowns.get(key) || 0;
+  return Date.now() < until;
+}
+
+function setCooldown(key: string, seconds: number): void {
+  accountCooldowns.set(key, Date.now() + seconds * 1000);
+}
 
 export interface CompletionRequest {
   account: ProviderAccount;
@@ -35,6 +56,77 @@ function estimateTokens(text: string): number {
 }
 
 export async function executeProviderCompletion(
+  req: CompletionRequest
+): Promise<CompletionResponse> {
+  const provider = getProviderDefinition(req.account.providerId);
+  if (!provider) {
+    throw new Error(`Provedor desconhecido: ${req.account.providerId}`);
+  }
+  if (req.account.authMethod === 'browser') {
+    throw new Error(
+      `MANUAL_BROWSER_REQUIRED:${provider.id}:${req.account.partitionName}:${provider.webUrl}`
+    );
+  }
+
+  // Round-robin / failover pool across all healthy API accounts for this provider (Petter AI pattern)
+  const siblingAccounts = listProviderAccounts().filter(
+    (a) => a.providerId === req.account.providerId && a.authMethod === 'api'
+  );
+  const orderedAccounts = [
+    req.account,
+    ...siblingAccounts.filter((a) => a.id !== req.account.id),
+  ];
+  const healthyAccounts = orderedAccounts.filter((a) => !isCoolingDown(`acc:${a.id}`));
+  const accountCandidates = healthyAccounts.length > 0 ? healthyAccounts : orderedAccounts;
+
+  const baseModel = req.model || req.account.model || provider.defaultModel || '';
+  const modelCandidates =
+    provider.id === 'openrouter' && baseModel.endsWith(':free')
+      ? [baseModel, ...OPENROUTER_FREE_CASCADE.filter((m) => m !== baseModel)]
+      : [baseModel];
+
+  let lastError: Error | null = null;
+
+  for (const acc of accountCandidates) {
+    for (const mdl of modelCandidates) {
+      if (isCoolingDown(`mdl:${acc.id}:${mdl}`) && modelCandidates.length > 1) continue;
+      try {
+        return await executeSingleAttempt({ ...req, account: acc, model: mdl });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = err instanceof Error ? err : new Error(msg);
+        if (msg.includes('aborted')) throw lastError;
+
+        const is429 = msg.includes('429') || msg.toLowerCase().includes('rate limit');
+        const isQuota = msg.includes('402') || msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('insufficient');
+        const isAuth = msg.includes('401') || msg.includes('403');
+
+        if (is429) {
+          setCooldown(`mdl:${acc.id}:${mdl}`, 60);
+          continue; // try next free model or next account
+        }
+        if (isQuota) {
+          setCooldown(`acc:${acc.id}`, 6 * 3600);
+          break; // skip to next account
+        }
+        if (isAuth) {
+          setCooldown(`acc:${acc.id}`, 24 * 3600);
+          break; // skip to next account
+        }
+        if (modelCandidates.length > 1 && msg.includes('404')) {
+          setCooldown(`mdl:${acc.id}:${mdl}`, 3600);
+          continue;
+        }
+        // Any other error: stop retrying if no more accounts/models
+        if (accountCandidates.length === 1 && modelCandidates.length === 1) throw lastError;
+      }
+    }
+  }
+
+  throw lastError || new Error(`Todas as contas/modelos de ${provider.name} falharam.`);
+}
+
+async function executeSingleAttempt(
   req: CompletionRequest
 ): Promise<CompletionResponse> {
   const startedAt = Date.now();
