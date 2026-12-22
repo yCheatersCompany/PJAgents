@@ -68,26 +68,48 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 function resolveWasmPath(): string {
-  const unpacked = path.join(
-    process.resourcesPath || '',
-    'app.asar.unpacked',
-    'node_modules',
-    'sql.js',
-    'dist',
-    'sql-wasm.wasm'
-  );
-  if (fs.existsSync(unpacked)) return unpacked;
-  return path.join(app.getAppPath(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  const candidates = [
+    path.join(
+      process.resourcesPath || '',
+      'app.asar.unpacked',
+      'node_modules',
+      'sql.js',
+      'dist',
+      'sql-wasm.wasm'
+    ),
+    path.join(app.getAppPath(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
+    path.join(process.cwd(), 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm'),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+function logDbError(label: string, err: unknown): void {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'db_error.log');
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    const msg = `[${new Date().toISOString()}] ${label}: ${err instanceof Error ? err.stack || err.message : String(err)}\n`;
+    fs.appendFileSync(logPath, msg, 'utf8');
+  } catch {
+    // ignore logging failure
+  }
 }
 
 function flushDb(): void {
   if (!db || !activeDbPath) return;
-  fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
-  const rawBytes = Buffer.from(db.export());
-  const encrypted = encryptBufferAes256(rawBytes, 'pjagents-sqlite-v1');
-  const tmpPath = `${activeDbPath}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(tmpPath, encrypted);
-  fs.renameSync(tmpPath, activeDbPath);
+  try {
+    fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
+    const rawBytes = Buffer.from(db.export());
+    const encrypted = encryptBufferAes256(rawBytes, 'pjagents-sqlite-v1');
+    const tmpPath = `${activeDbPath}.${crypto.randomUUID()}.tmp`;
+    fs.writeFileSync(tmpPath, encrypted);
+    fs.renameSync(tmpPath, activeDbPath);
+  } catch (err) {
+    logDbError('flushDb', err);
+    throw err;
+  }
 }
 
 function runSchema(database: Database): void {
@@ -379,38 +401,42 @@ function seedDefaultVoices(database: Database): void {
 }
 
 export async function initUserDatabase(userId: string): Promise<void> {
-  if (!SQL) {
-    SQL = await initSqlJs({
-      locateFile: () => resolveWasmPath(),
-    });
-  }
-  const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const dbDir = path.join(app.getPath('userData'), 'databases');
-  fs.mkdirSync(dbDir, { recursive: true });
-  activeDbPath = path.join(dbDir, `pjagents_${safeUid}.sqlite.enc`);
-  const legacyPath = path.join(dbDir, `pjagents_${safeUid}.sqlite`);
+  try {
+    if (!SQL) {
+      const wasmPath = resolveWasmPath();
+      const wasmBinary = fs.readFileSync(wasmPath);
+      SQL = await initSqlJs({ wasmBinary: wasmBinary.buffer.slice(wasmBinary.byteOffset, wasmBinary.byteOffset + wasmBinary.byteLength) });
+    }
+    const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dbDir = path.join(app.getPath('userData'), 'databases');
+    fs.mkdirSync(dbDir, { recursive: true });
+    activeDbPath = path.join(dbDir, `pjagents_${safeUid}.sqlite.enc`);
+    const legacyPath = path.join(dbDir, `pjagents_${safeUid}.sqlite`);
 
-  if (fs.existsSync(activeDbPath)) {
-    const raw = fs.readFileSync(activeDbPath);
-    const plain = isEncryptedEnvelope(raw)
-      ? decryptBufferAes256(raw, 'pjagents-sqlite-v1')
-      : raw;
-    db = new SQL.Database(plain);
-  } else if (fs.existsSync(legacyPath)) {
-    // Migrate unencrypted SQLite file to AES-256-GCM encrypted envelope
-    const raw = fs.readFileSync(legacyPath);
-    db = new SQL.Database(raw);
+    if (fs.existsSync(activeDbPath)) {
+      const raw = fs.readFileSync(activeDbPath);
+      const plain = isEncryptedEnvelope(raw)
+        ? decryptBufferAes256(raw, 'pjagents-sqlite-v1')
+        : raw;
+      db = new SQL.Database(plain);
+    } else if (fs.existsSync(legacyPath)) {
+      const raw = fs.readFileSync(legacyPath);
+      db = new SQL.Database(raw);
+      runSchema(db);
+      flushDb();
+      fs.rmSync(legacyPath, { force: true });
+    } else {
+      db = new SQL.Database();
+    }
+
     runSchema(db);
+    seedBuiltinSkills(db);
+    seedDefaultVoices(db);
     flushDb();
-    fs.rmSync(legacyPath, { force: true });
-  } else {
-    db = new SQL.Database();
+  } catch (err) {
+    logDbError('initUserDatabase', err);
+    throw err;
   }
-
-  runSchema(db);
-  seedBuiltinSkills(db);
-  seedDefaultVoices(db);
-  flushDb();
 }
 
 function ensureDb(): Database {

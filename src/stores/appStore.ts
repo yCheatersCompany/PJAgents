@@ -88,6 +88,31 @@ interface AppStore {
   upsertTaskRun: (run: TaskRun) => void;
 }
 
+const TABS_STORAGE_KEY = 'pj_agents_browser_tabs_v1';
+
+function loadSavedTabs(): BrowserTab[] {
+  try {
+    const raw = localStorage.getItem(TABS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.map((t) => ({ ...t, isLoading: false }))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistTabs(tabs: BrowserTab[]): void {
+  try {
+    localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const initialTabs = loadSavedTabs();
+
 export const useAppStore = create<AppStore>((set, get) => ({
   page: 'home',
   setPage: (page) => set({ page }),
@@ -149,8 +174,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     },
   },
 
-  tabs: [],
-  activeTabId: null,
+  tabs: initialTabs,
+  activeTabId: initialTabs.length > 0 ? initialTabs[0].id : null,
   openBrowserTab: ({ url, title, providerId, accountId, partition }) => {
     const id = crypto.randomUUID();
     const tab: BrowserTab = {
@@ -164,15 +189,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
       canGoBack: false,
       canGoForward: false,
     };
-    set((s) => ({
-      tabs: [...s.tabs, tab],
-      activeTabId: id,
-      page: 'browser',
-    }));
+    set((s) => {
+      const next = [...s.tabs, tab];
+      persistTabs(next);
+      return { tabs: next, activeTabId: id, page: 'browser' };
+    });
   },
   closeBrowserTab: (id) =>
     set((s) => {
       const remaining = s.tabs.filter((t) => t.id !== id);
+      persistTabs(remaining);
       const nextActive =
         s.activeTabId === id
           ? remaining.length > 0
@@ -183,9 +209,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }),
   setActiveTab: (activeTabId) => set({ activeTabId }),
   updateBrowserTab: (id, patch) =>
-    set((s) => ({
-      tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t)),
-    })),
+    set((s) => {
+      const next = s.tabs.map((t) => (t.id === id ? { ...t, ...patch } : t));
+      if (patch.url || patch.title) persistTabs(next);
+      return { tabs: next };
+    }),
 
   commandOpen: false,
   setCommandOpen: (commandOpen) => set({ commandOpen }),
